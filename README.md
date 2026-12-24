@@ -27,9 +27,11 @@ peti shell main              # install your agents here, such as claude, and log
 ```
 
 Then [pytty](https://github.com/perkelelabs/pytty) shows it (below), and a browser (Web).
-[agent-status](https://github.com/perkelelabs/agent-status) in the peti tells pytty which agent works
-and which one waits for you. [git-home](https://github.com/perkelelabs/git-home) keeps a copy of all
-your git projects.
+**[docs/guide.md](docs/guide.md) is the long version**, with the host, the phone, the sync and what to do
+when something does not work.
+
+[agent-status](https://github.com/perkelelabs/agent-status) is a status line for the agents.
+[git-home](https://github.com/perkelelabs/git-home) keeps a copy of all your git projects.
 
 ## Use
 

@@ -12,6 +12,7 @@ rsync -a --delete "$build/" "$host:.local/lib/pytty-web.new/"
 rsync -a pytty-web.service "$host:.config/peti/"
 ssh -o BatchMode=yes "$host" PETI="peti-$peti" bash -s <<'S'
 set -euo pipefail
+grep -qs "^PETI_OWNER=." ~/.config/peti/hub.env || { echo "no PETI_OWNER in ~/.config/peti/hub.env on this host (docs/guide.md, step 4)"; exit 1; }
 cd ~/.local/lib
 rm -rf pytty-web.old
 if [ -d pytty-web ]; then mv pytty-web pytty-web.old; fi
@@ -25,6 +26,7 @@ sleep 1
 in_peti systemctl --user is-active pytty-web
 # The page, and the ports for links to servers of the peti.
 serve() { sudo tailscale serve --bg --https="$1" "http://127.0.0.1:$2" >/dev/null; }
-serve 443 8790
+# Without HTTPS in the tailnet, the first one prints a link to turn it on.
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8790
 for port in 9001 9002 9003 9004 9005 9006 9007 9008; do serve "$port" "$port"; done
 S
