@@ -121,7 +121,7 @@ Close pytty or the laptop when you like. The programs go on, and pytty finds the
 
 ## 4. The browser and the phone
 
-Build the page on the laptop (it needs [just](https://just.systems) 1.42 or later and the `docker`
+Build the page on the laptop. The first build takes a quarter of an hour or more (it needs [just](https://just.systems) 1.42 or later and the `docker`
 command, which the package `podman-docker` gives):
 
 ```sh
