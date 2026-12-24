@@ -13,6 +13,24 @@ the laptop: pytty and the phone only show them. A peti can move to another host.
   for any browser.
 - [tyttyy](https://github.com/perkelelabs/tyttyy) in the peti keeps the sessions alive.
 
+## From nothing
+
+You need a computer with podman, and a Linux host that you reach with ssh, with podman and a user of
+the same name. It can also be the same computer: leave `my-host` out.
+
+```sh
+git clone https://github.com/perkelelabs/peti && peti/build.sh install     # -> ~/.local/bin/peti
+git clone https://github.com/perkelelabs/tyttyy && tyttyy/scripts/build.sh install
+ssh my-host mkdir -p .local/bin && scp ~/.local/bin/tyttyy my-host:.local/bin/
+peti new main my-host
+peti shell main              # install your agents here, such as claude, and log in
+```
+
+Then [pytty](https://github.com/perkelelabs/pytty) shows it (below), and a browser (Web).
+[agent-status](https://github.com/perkelelabs/agent-status) in the peti tells pytty which agent works
+and which one waits for you. [git-home](https://github.com/perkelelabs/git-home) keeps a copy of all
+your git projects.
+
 ## Use
 
 ```sh
