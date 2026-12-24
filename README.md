@@ -66,7 +66,8 @@ transport = ["peti", "connect", "main"]
 
 `substrate/deploy.sh <build of pytty-web> [<peti>] [<host>]` installs the web version of pytty
 (`docs/web.md` there) into a peti and starts it at `https://<host>.<tailnet>.ts.net`. The host needs
-`~/.config/peti/hub.env` with the line `PETI_OWNER=<your Tailscale login>`: `tailscale serve` says who
+`~/.config/peti/hub.env` with the line `PETI_OWNER=<your Tailscale login>` (and `PETI_AGENT=<command>`
+when the New Agent button starts something else than `claude`): `tailscale serve` says who
 asks, and all others get 403. Never put it behind Funnel. Links to `http://127.0.0.1:<port>/` open
 through the ports 9001 to 9008.
 
