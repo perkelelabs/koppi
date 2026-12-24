@@ -20,7 +20,7 @@ the same name. It can also be the same computer: leave `my-host` out.
 
 ```sh
 git clone https://github.com/perkelelabs/peti && peti/build.sh install     # -> ~/.local/bin/peti
-git clone https://github.com/perkelelabs/tyttyy && tyttyy/scripts/build.sh install
+git clone https://github.com/perkelelabs/tyttyy && tyttyy/scripts/build.sh install-static
 ssh my-host mkdir -p .local/bin && scp ~/.local/bin/tyttyy my-host:.local/bin/
 peti new main my-host
 peti shell main              # install your agents here, such as claude, and log in
