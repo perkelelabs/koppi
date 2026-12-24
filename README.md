@@ -1,0 +1,77 @@
+# peti
+
+One big Ubuntu container that is used like a computer. Agents and shells live there and not on
+the laptop: pytty and the phone only show them. A peti can move to another host.
+
+## Parts
+
+- **peti**: a podman container with systemd, `apt`, your home and your agents. It changes with
+  use, and `peti save` keeps the installed system. It is not made again from a recipe.
+- **substrate**: the host of petis. Any Linux with ssh, podman and the same user (name, uid,
+  home path). `substrate/` makes a thin VM for it on Proxmox.
+- **web**: the web version of [pytty](https://github.com/perkelelabs/pytty) in a peti, for the phone and
+  for any browser.
+- [tyttyy](https://github.com/perkelelabs/tyttyy) in the peti keeps the sessions alive.
+
+## Use
+
+```sh
+peti new main my-host        # the first one builds the image, a few minutes
+peti shell main              # a login shell
+peti save main               # after a large installation
+peti move main local         # stop, save, copy, start; also back
+peti list
+```
+
+In pytty: Preferences > Machines > Add Machine, name `main`, command `peti connect main`. The
+peti is then in the machines list of the sidebar, with its own spaces. In the config file:
+
+```toml
+[[hosts]]
+name = "main"
+transport = ["peti", "connect", "main"]
+```
+
+## What to know
+
+- **The home is not in the image.** It is a directory of the host, at the same path inside.
+  `peti move` moves the installed system only.
+- **Services in `~/.config/systemd/user` do not start in a peti**: they belong to the computer
+  whose home it is. Services of a peti go to `/etc/systemd/user` inside it.
+- `podman` inside is that of the host: containers run next to the peti, not in it.
+- The peti has the network of its host: a server on `localhost:3000` is on the host too.
+- A move ends all programs. Agents continue with their `--resume`.
+- The old container stays on the source as `peti-<name>-old`, as a way back.
+- A peti is not a wall. A program in it can do what you can do on the host.
+
+## Web
+
+`substrate/deploy.sh <build of pytty-web> [<peti>] [<host>]` installs the web version of pytty
+(`docs/web.md` there) into a peti and starts it at `https://<host>.<tailnet>.ts.net`. The host needs
+`~/.config/peti/hub.env` with the line `PETI_OWNER=<your Tailscale login>`: `tailscale serve` says who
+asks, and all others get 403. Never put it behind Funnel. Links to `http://127.0.0.1:<port>/` open
+through the ports 9001 to 9008.
+
+## Copies from the laptop
+
+- `sync/setup.sh`, `sync/peti-sync`: two-way sync of `~/dev` and of the conversations of Claude,
+  Codex and agy, with Syncthing over the tailnet. Left out: builds, what git ignores (not `.env`) and
+  old projects (`~/.config/peti-sync/old`; `peti-sync add <project>` takes one in, and so does
+  a Claude session in it). Replaced and deleted files stay in `~/.local/state/peti-sync/versions`
+  for 30 days. Work on one project on one computer at a time: two at once make
+  `*.sync-conflict-*` copies, which `peti-sync status` lists.
+  The conversations of agy are SQLite databases, so Syncthing never touches them: `peti-sync agy`
+  makes whole copies (the backup function of SQLite) when a conversation changes, takes the longer one of two when agy does
+  not have it open, and merges the rows of the list of conversations.
+  `peti-sync move` moves the agents of a pytty tab: it ends them on one side, waits until the other
+  side has the project and the conversation, and says which command continues them there. pytty runs it
+  (`move_command = ["peti-sync", "move"]` in `[[hosts]]`) when a tab is dropped on a machine. All that
+  can fail comes before the agents end, and after a late failure they continue where they were.
+- `sync/push.sh`: git projects, one way, without what git ignores.
+- `sync/histories.sh`: conversations of the agents, without logins.
+
+## Development
+
+`./build.sh check` runs the tests in a container, `./build.sh install` installs to `~/.local/bin`.
+
+License: GPL-2.0-or-later.

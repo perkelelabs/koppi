@@ -1,0 +1,10 @@
+[Unit]
+Description=Give and take the conversations of agy
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Nice=10
+# One round for all changes of the last seconds.
+ExecStartPre=/usr/bin/sleep 5
+ExecStart=%h/.local/bin/peti-sync agy

@@ -1,0 +1,13 @@
+target/
+node_modules/
+.venv/
+venv/
+__pycache__/
+.cache/
+.next/
+.turbo/
+.gradle/
+.zig-cache/
+zig-out/
+DerivedData/
+.agent-v12/

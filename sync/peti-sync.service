@@ -1,0 +1,8 @@
+[Unit]
+Description=List what the sync of ~/dev leaves out
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=-%h/.local/bin/peti-sync agy
+ExecStart=%h/.local/bin/peti-sync ignores

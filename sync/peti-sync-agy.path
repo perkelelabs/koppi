@@ -1,0 +1,10 @@
+[Unit]
+Description=A conversation of agy changed here, or one came from another computer
+
+[Path]
+PathModified=%h/.gemini/antigravity-cli/conversations
+PathModified=%h/.local/state/peti-sync/agy
+MakeDirectory=yes
+
+[Install]
+WantedBy=default.target

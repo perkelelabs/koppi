@@ -1,0 +1,17 @@
+# pytty in the browser, in the peti (/etc/systemd/user): agents and shells as on the computer.
+# The owner is in ~/.config/peti/hub.env: PETI_OWNER=<Tailscale login>
+[Unit]
+Description=pytty in the browser
+
+[Service]
+EnvironmentFile=%h/.config/peti/hub.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+ExecStart=%h/.local/lib/pytty-web/bin/pytty-web --owner ${PETI_OWNER} --agent "TOKENHUB_AUTO=true z" --links 9001-9008
+Restart=always
+RestartSec=3
+# The programs belong to tyttyy, which goes on.
+KillMode=process
+
+[Install]
+WantedBy=default.target

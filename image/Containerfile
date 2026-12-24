@@ -1,0 +1,50 @@
+# The first image of a peti: a plain Ubuntu computer. After `peti new` the container goes its
+# own way (apt install and so on), and this file matters only for the next new peti.
+FROM docker.io/library/ubuntu:26.04
+
+ARG PETI_USER
+ARG PETI_UID
+ARG PETI_HOME
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN (yes | unminimize || true) >/dev/null 2>&1; \
+    apt-get update && apt-get install -y \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo locales tzdata \
+      zsh bash-completion man-db less vim nano tmux file procps psmisc lsof strace \
+      ca-certificates curl wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
+      unzip zip zstd xz-utils bzip2 bc \
+      build-essential pkg-config cmake ninja-build clang lld gdb libssl-dev \
+      python3 python3-venv python3-pip pipx nodejs npm golang-go rustup sqlite3 \
+      iproute2 iputils-ping dnsutils netcat-openbsd \
+      ffmpeg imagemagick poppler-utils podman \
+    && apt-get clean
+
+RUN sed -i 's/^# *\(en_US.UTF-8\|fi_FI.UTF-8\)/\1/' /etc/locale.gen && locale-gen
+ENV LANG=en_US.UTF-8
+
+# The same user, uid and home path as on the substrate: paths in agent histories and in
+# mounts of sibling containers stay valid.
+RUN userdel -r ubuntu 2>/dev/null || true; \
+    useradd --no-create-home --home-dir "$PETI_HOME" --uid "$PETI_UID" --shell /usr/bin/zsh \
+      --groups sudo "$PETI_USER" \
+    && echo "$PETI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/peti \
+    && chmod 440 /etc/sudoers.d/peti
+
+# The systemd of the user does not read units from the home: the home can be that of a computer
+# in use, and its services must not run a second time here. Own services of a peti go to
+# /etc/systemd/user.
+RUN mkdir -p /etc/systemd/system/user@.service.d \
+    && printf '[Service]\nEnvironment=SYSTEMD_UNIT_PATH=/etc/systemd/user:/run/systemd/user:/usr/lib/systemd/user\n' \
+      > /etc/systemd/system/user@.service.d/peti.conf \
+    && systemctl --global mask podman.socket podman-restart.service podman-auto-update.timer
+
+# Units that need a real machine.
+RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
+      systemd-udevd-control.socket systemd-modules-load.service sys-kernel-debug.mount \
+      sys-kernel-tracing.mount systemd-resolved.service systemd-networkd.service \
+      systemd-networkd-wait-online.service getty.target console-getty.service \
+    && systemctl set-default multi-user.target \
+    && mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$PETI_USER"
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

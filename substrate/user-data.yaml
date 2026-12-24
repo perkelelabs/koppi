@@ -1,0 +1,24 @@
+#cloud-config
+# The substrate only runs podman. Nothing else is installed here. Change USER (the same name, uid and
+# home as on your computer) and the ssh key.
+hostname: peti-host
+users:
+  - name: USER
+    uid: 1000
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ssh-ed25519 YOUR-PUBLIC-KEY
+package_update: true
+packages: [podman, uidmap, slirp4netns, passt, fuse-overlayfs, rsync, qemu-guest-agent, curl, zstd, git, python3, syncthing]
+write_files:
+  # Syncthing watches each directory of ~/dev and of the conversations.
+  - path: /etc/sysctl.d/60-peti-sync.conf
+    content: |
+      fs.inotify.max_user_watches = 524288
+runcmd:
+  - sysctl -p /etc/sysctl.d/60-peti-sync.conf
+  - systemctl enable --now qemu-guest-agent
+  - loginctl enable-linger USER
+  - sudo -u USER XDG_RUNTIME_DIR=/run/user/1000 systemctl --user enable --now podman.socket
+  - curl -fsSL https://tailscale.com/install.sh | sh

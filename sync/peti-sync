@@ -1,0 +1,785 @@
+#!/usr/bin/env python3
+"""Keep ~/dev and the conversations of the agents the same on the laptop and on a substrate.
+
+Syncthing does the work, over the tailnet only. This program sets it up and decides what is
+left out. The same file runs on both sides (sync/setup.sh installs it).
+
+  peti-sync configure <peer id> <peer address or -> <listen address> <sendonly|receiveonly|sendreceive>
+  peti-sync ignores     write ~/dev/.stignore again (a timer does this)
+  peti-sync two-way     both sides send from now on (sync/setup.sh finish)
+  peti-sync revert      after the first sync: make this side the same as the other one
+  peti-sync agy         give and take the conversations of agy (runs when something changes)
+  peti-sync status      is all in sync, and which files are in conflict
+  peti-sync add <path>  sync a project below ~/dev that is on the list of old ones
+  peti-sync move        end the agents of a pytty tab here and continue them on the other side, or
+                        the other way (the move_command of pytty: JSON on stdin and stdout)
+"""
+import base64, fcntl, glob, hashlib, json, os, re, signal, socket, sqlite3, subprocess, sys, time, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.expanduser("~")
+DEV = f"{HOME}/dev"
+# Projects that nobody touched for a while, one path below ~/dev on each line. Only a computer
+# with more projects than the others can hold has this file.
+OLD = f"{HOME}/.config/peti-sync/old"
+VERSIONS = f"{HOME}/.local/state/peti-sync/versions"
+FOLDERS = {
+    "dev": DEV,
+    "claude-conversations": f"{HOME}/.claude/projects",
+    "codex-conversations": f"{HOME}/.codex/sessions",
+    "agy-files": f"{HOME}/.gemini/antigravity-cli/brain",
+    "agy-annotations": f"{HOME}/.gemini/antigravity-cli/annotations",
+    "agy-conversations": f"{HOME}/.local/state/peti-sync/agy",
+}
+# Never synced, whatever git says: a build makes them again, and they fit one computer only.
+JUNK = """target node_modules .venv venv __pycache__ .cache .next .turbo .gradle .zig-cache zig-out
+DerivedData .pytest_cache .mypy_cache .ruff_cache .DS_Store""".split()
+# Files of a git command or a database that runs right now.
+BUSY = [".git/**.lock", ".git/**tmp_obj_*", ".git/**tmp_pack_*", ".git/**tmp_idx_*", ".git/gc.pid",
+        "*.db-wal", "*.db-shm", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite3-wal", "*.sqlite3-shm"]
+
+
+def api(path, data=None, method=None):
+    root = ET.parse(f"{HOME}/.local/state/syncthing/config.xml").getroot().find("gui")
+    request = urllib.request.Request(
+        f"http://{root.find('address').text}/rest/{path}", method=method,
+        data=None if data is None else json.dumps(data).encode(),
+        headers={"X-API-Key": root.find("apikey").text, "Content-Type": "application/json"})
+    body = urllib.request.urlopen(request, timeout=600).read()
+    return json.loads(body) if body.strip() else None
+
+
+def git(repo, *args):
+    out = subprocess.run(["git", "-C", f"{DEV}/{repo}", *args], capture_output=True,
+                         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+    return [p for p in out.decode(errors="surrogateescape").split("\0") if p]
+
+
+def old():
+    try:
+        with open(OLD) as f:
+            return [line.strip() for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def awake(path):
+    """Did a person use Claude in this old project in the last day? Scripts do not count: the
+    nightly ones go through all projects."""
+    top = f"{HOME}/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", f"{DEV}/{path}")
+    try:
+        new = [e.path for e in os.scandir(top)
+               if e.name.endswith(".jsonl") and time.time() - e.stat().st_mtime < 86400]
+    except OSError:
+        return False
+    for conversation in new:
+        with open(conversation, "rb") as f:
+            if b'"entrypoint":"cli"' in f.read(1 << 18):
+                return True
+    return False
+
+
+def repositories(left_out):
+    found, stack = [], [("", 0)]
+    while stack:
+        path, depth = stack.pop()
+        try:
+            entries = list(os.scandir(f"{DEV}/{path}"))
+        except OSError:
+            continue
+        if path and any(e.name == ".git" for e in entries):
+            found.append(path)
+        for e in entries:
+            child = f"{path}/{e.name}" if path else e.name
+            if (depth < 6 and e.name != ".git" and e.name not in JUNK and child not in left_out
+                    and e.is_dir(follow_symlinks=False)):
+                stack.append((child, depth + 1))
+    return found
+
+
+def rule(path):
+    return "/" + re.sub(r"([\\*?\[\]{}])", r"\\\1", path.rstrip("/"))
+
+
+def ignores():
+    left_out = old()
+    if woken := [p for p in left_out if awake(p)]:
+        left_out = [p for p in left_out if p not in woken]
+        write(OLD, "".join(f"{p}\n" for p in left_out))
+        print("synced from now on:", *woken)
+    repos = repositories(set(left_out))
+
+    def look(repo):
+        # Files that git tracks in a directory with the name of a build directory.
+        kept = set()
+        for path in git(repo, "ls-files", "-z"):
+            parts = path.split("/")
+            kept.update("/".join(parts[: i + 1]) for i, part in enumerate(parts) if part in JUNK)
+        ignored = [p for p in git(repo, "ls-files", "-oiz", "--exclude-standard", "--directory")
+                   if not os.path.basename(p.rstrip("/")).startswith((".env", "__pycache__", ".DS_Store"))]
+        return ([f"{repo}/{p}" for p in kept],
+                [f"{repo}/{p.rstrip('/')}" for p in ignored])
+
+    with ThreadPoolExecutor(8) as pool:
+        looked = list(pool.map(look, repos))
+    keep = sorted(p for k, _ in looked for p in k)
+    skip = sorted(p for _, s in looked for p in s)
+    # Syncthing walks and watches each directory that is ignored by a line after the first "!" line.
+    # So the paths come first: the old projects and the build directories are most of ~/dev.
+    text = "\n".join(
+        ["// Written by peti-sync (~/dev/perkelelabs/peti/sync): changes here do not stay."]
+        + BUSY + ["/.peti-copied"] + [rule(p) for p in left_out] + ["(?d)" + rule(p) for p in skip]
+        + ["!" + rule(p) for p in keep] + ["(?d)" + j for j in JUNK]) + "\n"
+    if write(f"{DEV}/.stignore", text):
+        print(f"{len(repos)} repositories, {len(skip)} ignored paths, {len(left_out)} old projects")
+        return True
+
+
+def write(path, text):
+    data = text.encode(errors="surrogateescape")
+    if os.path.exists(path) and open(path, "rb").read() == data:
+        return False
+    new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(path)}"
+    for directory in (os.path.dirname(path), os.path.dirname(new)):
+        os.makedirs(directory, exist_ok=True)
+    with open(new, "wb") as f:
+        f.write(data)
+    os.replace(new, path)
+    return True
+
+
+def configure(peer, address, listen, kind):
+    me = api("system/status")["myID"]
+    config = api("config")
+    config["options"].update(
+        listenAddresses=[listen], globalAnnounceEnabled=False, localAnnounceEnabled=False,
+        relaysEnabled=False, natEnabled=False, urAccepted=-1, crashReportingEnabled=False,
+        autoUpgradeIntervalH=0, startBrowser=False,
+        maxSendKbps=0 if address == "-" else 2000)  # the laptop is often on a slow uplink
+    config["devices"] = [d for d in config["devices"] if d["deviceID"] != peer] + [
+        {"deviceID": peer, "name": "peer", "addresses": ["dynamic" if address == "-" else address],
+         "compression": "always"}]
+    folders = []
+    for name, path in FOLDERS.items():
+        os.makedirs(path, exist_ok=True)
+        folder = {
+            "id": name, "label": name, "path": path,
+            "type": kind if name == "dev" else "sendreceive",
+            "devices": [{"deviceID": me}, {"deviceID": peer}],
+            "fsWatcherEnabled": True, "fsWatcherDelayS": 10, "rescanIntervalS": 3600, "hashers": 2,
+            # What the other side replaces or deletes stays here for 30 days.
+            "versioning": {"type": "staggered", "params": {"maxAge": "2592000"}, "cleanupIntervalS": 3600,
+                           "fsPath": f"{VERSIONS}/{name}", "fsType": "basic"}}
+        if name != "dev":
+            # The agents delete old conversations: each computer does that for itself.
+            folder.update(ignoreDelete=name != "agy-conversations", fsWatcherDelayS=30, versioning={"type": ""})
+        if name == "agy-conversations":
+            folder["fsWatcherDelayS"] = 5  # `peti-sync agy` writes whole files, and seldom
+        folders.append(folder)
+    config["folders"] = folders
+    api("config", config, "PUT")
+
+
+# The conversations of agy are SQLite databases, which break when a program copies or replaces them
+# while agy has them open. So Syncthing never sees them. Each computer writes whole copies of the
+# conversations that changed there to a shared directory, and takes newer ones from the others.
+AGY = f"{HOME}/.gemini/antigravity-cli"
+SHARED = FOLDERS["agy-conversations"]
+AGY_DAYS = 14
+
+
+def database(path, timeout=20):
+    """Not read-only: such a connection leaves its -wal and -shm files behind."""
+    return sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=rw", uri=True, timeout=timeout)
+
+
+def steps(path):
+    db = database(path)
+    try:
+        return db.execute("select count(*) from steps").fetchone()[0]
+    finally:
+        db.close()
+
+
+def changed_at(path):
+    """The time of the last change, also when that is still in the write-ahead log."""
+    return max(os.stat(p).st_mtime_ns for p in (path, path + "-wal") if os.path.exists(p))
+
+
+def whole_copy(source, target):
+    """Through a file elsewhere: the watch of Syncthing breaks when files come and go in its folder."""
+    new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(target)}"
+    for directory in (os.path.dirname(target), os.path.dirname(new)):
+        os.makedirs(directory, exist_ok=True)
+    a, b = database(source), sqlite3.connect(new)
+    try:
+        a.backup(b)
+        b.execute("pragma journal_mode = delete")
+    finally:
+        a.close()
+        b.close()
+    os.replace(new, target)
+
+
+def take(theirs, ours):
+    """Take the conversation of the other side if it is longer. None: agy has ours open."""
+    if not os.path.exists(ours):
+        whole_copy(theirs, ours)
+        return True
+    if steps(theirs) <= steps(ours):
+        return False
+    whole_copy(ours, f"{VERSIONS}/agy/{os.path.basename(ours)}~{time.strftime('%Y%m%d-%H%M%S')}")
+    a, b = database(theirs), database(ours, timeout=0)
+    try:
+        b.execute("pragma locking_mode = exclusive")
+        try:  # SQLite leaves the write-ahead log only when no other program has the file open
+            if b.execute("pragma journal_mode = delete").fetchone()[0] != "delete":
+                return None
+        except sqlite3.OperationalError:
+            return None
+        a.backup(b)
+        return True
+    finally:
+        a.close()
+        b.close()
+
+
+def agy_same(listed):
+    """Mark the conversations that are the same on the other side, so that they are not sent."""
+    seen_file = f"{HOME}/.local/state/peti-sync/agy-seen.json"
+    if os.path.exists(seen_file):
+        return
+    seen = {}
+    for line in listed:
+        name, stamp = line.split()
+        path = f"{AGY}/conversations/{name}"
+        if os.path.exists(path) and changed_at(path) == int(stamp):
+            seen[name] = int(stamp)
+    write(seen_file, json.dumps(seen))
+    print(f"{len(seen)} conversations of agy are the same on both sides")
+
+
+def my_name():
+    """The name of this computer in the shared directory. A peti and its substrate have one home
+    directory and two host names, so the first name stays."""
+    path = f"{HOME}/.local/state/peti-sync/name"
+    if not os.path.exists(path):
+        write(path, socket.gethostname())
+    return open(path).read()
+
+
+def agy():
+    """Give the changed conversations of agy to the other computers and take theirs."""
+    if not os.path.isdir(f"{AGY}/conversations"):
+        return
+    me, now = my_name(), time.time()
+    os.makedirs(SHARED, exist_ok=True)
+    lock = open(f"{HOME}/.local/state/peti-sync/agy.lock", "w")  # held until the program ends
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    write(f"{SHARED}/.stignore", "*.new\n*.db-journal\n*.db-wal\n*.db-shm\n")
+    seen_file = f"{HOME}/.local/state/peti-sync/agy-seen.json"
+    try:
+        seen = json.load(open(seen_file))
+    except FileNotFoundError:
+        seen = {}
+    # All copies are in one directory, <conversation>@<computer>.db, so that one watch sees them.
+    shared = [(file, *file[:-3].rsplit("@", 1)) for file in os.listdir(SHARED)
+              if file.endswith(".db") and "@" in file]
+    for key, id, other in shared:
+        if other != me:
+            name = f"{id}.db"
+            theirs, ours = f"{SHARED}/{key}", f"{AGY}/conversations/{name}"
+            if seen.get(key) == os.stat(theirs).st_mtime_ns:
+                continue
+            # Open here: a later time, and closing it starts that. To look with SQLite would write
+            # files, which starts this program again. After an hour it may be left from a crash.
+            if os.path.exists(ours + "-wal") and now - changed_at(ours) / 1e9 < 3600:
+                continue
+            stamp = os.stat(theirs).st_mtime_ns
+            try:
+                taken = take(theirs, ours)
+                if taken is None:
+                    continue  # another time
+                if taken:
+                    seen[name] = changed_at(ours)  # not a change of this computer
+            except (sqlite3.Error, OSError) as e:
+                print(f"{key}: {e}")
+                continue
+            seen[key] = stamp
+    for name in os.listdir(f"{AGY}/conversations"):
+        ours = f"{AGY}/conversations/{name}"
+        if not name.endswith(".db"):
+            continue
+        try:
+            stamp = changed_at(ours)
+            if now - stamp / 1e9 < AGY_DAYS * 86400 and seen.get(name) != stamp:
+                whole_copy(ours, f"{SHARED}/{name[:-3]}@{me}.db")
+                seen[name] = stamp
+        except (sqlite3.Error, ValueError, OSError) as e:
+            print(f"{name}: {e}")
+    for file, _, owner in shared:
+        if owner == me and now - os.stat(f"{SHARED}/{file}").st_mtime > AGY_DAYS * 86400:
+            os.remove(f"{SHARED}/{file}")
+    agy_list(me)
+    write(seen_file, json.dumps(seen))
+
+
+def when(row):
+    """agy writes 1 to 9 decimals of a second, always in UTC."""
+    day, _, rest = str(row["last_modified_time"]).partition(".")
+    return day.replace("T", " ")[:19], re.match(r"\d*", rest)[0].ljust(9, "0")
+
+
+def agy_list(me):
+    """The list of conversations is one database for all of them: merge its rows."""
+    path = f"{AGY}/conversation_summaries.db"
+    if not os.path.exists(path):
+        return
+    db = database(path)
+    db.row_factory = sqlite3.Row
+    try:
+        rows = {r["conversation_id"]: dict(r) for r in db.execute("select * from conversation_summaries")}
+        columns = [c["name"] for c in db.execute("pragma table_info(conversation_summaries)")]
+        for file in os.listdir(SHARED):
+            if not re.fullmatch(r"list-.+\.json", file) or file == f"list-{me}.json":
+                continue
+            for row in json.load(open(f"{SHARED}/{file}")):
+                row = {k: base64.b64decode(v["blob"]) if isinstance(v, dict) else v
+                       for k, v in row.items() if k in columns}
+                id = row["conversation_id"]
+                if not os.path.exists(f"{AGY}/conversations/{id}.db") or (id in rows and when(rows[id]) >= when(row)):
+                    continue
+                names = ", ".join(f'"{k}"' for k in row)
+                db.execute(f"insert or replace into conversation_summaries ({names}) values "
+                           f"({', '.join('?' * len(row))})", list(row.values()))
+                rows[id] = row
+        db.commit()
+    finally:
+        db.close()
+    out = [{k: {"blob": base64.b64encode(v).decode()} if isinstance(v, bytes) else v for k, v in r.items()}
+           for _, r in sorted(rows.items())]
+    write(f"{SHARED}/list-{me}.json", json.dumps(out, ensure_ascii=False, indent=0))
+
+
+def two_way():
+    config = api("config")
+    for folder in config["folders"]:
+        folder["type"] = "sendreceive"
+    api("config", config, "PUT")
+
+
+def revert():
+    """After the first sync: remove what only this side has. A copy goes to a tar file first."""
+    # The conversations go both ways from the start, and those that are open always change.
+    s = api("db/status?folder=dev")
+    if s["state"] != "idle" or s["needTotalItems"] or s["pullErrors"]:
+        sys.exit("dev is not in sync yet")
+    changed = []
+    while page := api(f"db/localchanged?folder=dev&page={len(changed) // 1000 + 1}&perpage=1000")["files"]:
+        changed += [f["name"] for f in page]
+        if len(page) < 1000:
+            break
+    here = [p for p in changed if os.path.lexists(f"{DEV}/{p}")]
+    if here:
+        tar = f"{HOME}/.local/state/peti-sync/before-first-sync.tar"
+        os.makedirs(os.path.dirname(tar), exist_ok=True)
+        subprocess.run(["tar", "-C", DEV, "--null", "--no-recursion", "-T", "-", "-cf", tar], check=True,
+                       input=b"\0".join(p.encode(errors="surrogateescape") for p in here))
+        print(f"{len(here)} paths only here, copied to {tar}")
+        api("db/revert?folder=dev", method="POST")
+
+
+def status():
+    peers = api("system/connections")["connections"]
+    print("connected" if any(c["connected"] for c in peers.values()) else "NOT connected")
+    for name in FOLDERS:
+        s = api(f"db/status?folder={name}")
+        print(f"{name}: {s['state']}, {s['needFiles']} files and {s['needBytes'] / 1e6:.0f} MB to get, "
+              f"{s['needDeletes']} to delete, {s['errors']} errors")
+        for peer in peers:
+            c = api(f"db/completion?folder={name}&device={peer}")
+            print(f"  the other side: {c['completion']:.1f} %, {c['needItems']} files and "
+                  f"{c['needBytes'] / 1e6:.0f} MB to get")
+        for e in (api(f"folder/errors?folder={name}&perpage=5") or {}).get("errors") or []:
+            print("  error:", e["path"], e["error"])
+    skip = set(old()) | set(JUNK)
+    for top, dirs, files in os.walk(DEV):
+        rel = os.path.relpath(top, DEV)
+        dirs[:] = [d for d in dirs if d not in JUNK and os.path.normpath(f"{rel}/{d}") not in skip
+                   and d != "objects"]
+        for f in files:
+            if ".sync-conflict-" in f:
+                print("conflict:", os.path.join(top, f))
+
+
+# A tab of pytty moves to another machine: its agents end on one side and continue on the other.
+# `move` runs on the laptop. It asks each side for its part of the work with the commands
+# `move-<part>`, which have JSON on stdin and stdout.
+SELF = f"{HOME}/.local/bin/peti-sync"
+# With no question about the account: nobody looks at the pane when it starts.
+CONTINUE = {"claude": ["c", "--resume"], "codex": ["x", "resume"], "agy": ["a", "--resume"]}
+
+
+class Stays(Exception):
+    """Why the tab cannot move, for the user."""
+
+
+def on(side, part, value=None):
+    """Run a part of the move on `side`: a peti, or None for this computer."""
+    command = [sys.executable, SELF] if side is None else ["peti", "run", side, "--", SELF]
+    start = time.time()
+    out = subprocess.run([*command, f"move-{part}"], input=json.dumps(value).encode(), capture_output=True)
+    sys.stderr.write(out.stderr.decode(errors="replace") if not out.returncode else "")
+    print(f"{part} on {side or 'this computer'}: {time.time() - start:.1f} s", file=sys.stderr)
+    if out.returncode:
+        lines = out.stderr.decode(errors="replace").strip().splitlines()
+        raise Stays(lines[-1] if lines else f"{side or 'this computer'} does not answer")
+    return json.loads(out.stdout)
+
+
+def processes_below(pid):
+    """`pid` and its descendants, the nearest first."""
+    children = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                stat = open(f"/proc/{entry}/stat").read()
+            except OSError:
+                continue
+            children.setdefault(int(stat.rpartition(")")[2].split()[1]), []).append(int(entry))
+    found = [pid]
+    for at in found:
+        found += children.get(at, [])
+    return found
+
+
+def open_files(pid):
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return
+    for fd in fds:
+        try:
+            yield os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            pass
+
+
+def name_of(pid):
+    try:
+        return "codex" if "codex" in os.path.basename(os.readlink(f"/proc/{pid}/exe")) else None
+    except OSError:
+        return None
+
+
+def codex_thread(pids):
+    """The conversation of the user in these processes of Codex: they have its lock open. The
+    conversations of its own agents have locks too."""
+    found = []
+    for path in {path for pid in pids for path in open_files(pid)}:
+        if m := re.search(r"/thread-writer-locks/([0-9a-f-]{36})\.lock$", path):
+            for folder, file in conversation("codex", m[1]):
+                file = f"{FOLDERS[folder]}/{file}"
+                meta = json.loads(open(file).readline())["payload"]
+                if not isinstance(meta.get("source"), dict):
+                    found.append((os.path.getmtime(file), m[1], meta.get("cwd")))
+    return dict(zip(("id", "cwd"), max(found)[1:])) if found else {"id": None}
+
+
+def agent_of(pid):
+    """The agent in process `pid`: its name and its conversation."""
+    try:
+        session = json.load(open(f"{HOME}/.claude/sessions/{pid}.json"))
+        # The file of a crashed one can have the number of a new process.
+        if "claude" in os.path.realpath(f"/proc/{pid}/exe") + open(f"/proc/{pid}/cmdline").read():
+            return {"agent": "claude", "id": session["sessionId"], "cwd": session.get("cwd"), "pids": [pid]}
+    except (OSError, ValueError, KeyError):
+        pass
+    if name_of(pid) == "codex":
+        # A server below the program has the conversations, and it stays when the program ends.
+        pids = [p for p in processes_below(pid) if p == pid or name_of(p) == "codex"]
+        return {"agent": "codex", "pids": pids, **codex_thread(pids)}
+    for path in open_files(pid):
+        if m := re.search(r"/antigravity-cli/presence/([0-9a-f-]{36})\.lock$", path):
+            return {"agent": "agy", "id": m[1], "pids": [pid]}
+
+
+def conversation(agent, id):
+    """The files of a conversation, as (folder of Syncthing, path in it)."""
+    if agent == "claude":
+        top = FOLDERS["claude-conversations"]
+        files = glob.glob(f"{top}/*/{id}.jsonl")
+        newest = max(files, key=os.path.getmtime, default=None)
+        return [("claude-conversations", os.path.relpath(p, top))
+                for p in (newest, newest and newest[:-6]) if p and os.path.exists(p)]
+    if agent == "codex":
+        top = FOLDERS["codex-conversations"]
+        return [("codex-conversations", os.path.relpath(p, top))
+                for p in glob.glob(f"{top}/**/rollout-*-{id}.jsonl", recursive=True)]
+    if not os.path.exists(f"{AGY}/conversations/{id}.db"):
+        return []
+    return [("agy-conversations", ""), ("agy-files", id)]
+
+
+def move_look(panes):
+    """What runs in each pane, and where."""
+    out = []
+    for pane in panes:
+        found, cwds = None, [pane.get("cwd")]
+        if pane["pid"] is not None and pane["pid"] < 2:
+            raise Stays("pytty does not know the program of a pane yet")  # all processes are below 0 and 1
+        for pid in [] if pane["pid"] is None else processes_below(pane["pid"]):
+            try:
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                continue
+            cwds[0] = cwds[0] or cwd
+            if found := agent_of(pid):
+                cwds = [found.pop("cwd", None), cwd, *cwds]
+                break
+        found = found or {"agent": None}
+        cwds = [c for c in cwds if c]
+        if found["agent"]:
+            files = conversation(found["agent"], found["id"]) if found["id"] else []
+            found["saved"] = bool(files)
+            if found["agent"] == "claude" and files:
+                # Claude finds a conversation only in the directory where it started.
+                slug = files[0][1].split("/")[0]
+                cwds.sort(key=lambda c: re.sub(r"[^A-Za-z0-9]", "-", c) != slug)
+        found["cwd"] = cwds[0] if cwds else HOME
+        out.append(found)
+    return out
+
+
+def project_of(cwd):
+    """The project of a directory below ~/dev, as a path in the folder dev."""
+    rel = os.path.relpath(cwd, DEV)
+    if rel == "." or rel.startswith(".."):
+        return None
+    parts = rel.split("/")
+    for n in range(1, len(parts) + 1):
+        if os.path.exists(f"{DEV}/{'/'.join(parts[:n])}/.git"):
+            return "/".join(parts[:n])
+    return rel
+
+
+def move_add(cwds):
+    """The old projects in `cwds` sync from now on."""
+    left = [p for p in old() if not any(c == f"{DEV}/{p}" or c.startswith(f"{DEV}/{p}/") for c in cwds)]
+    if len(left) != len(old()):
+        write(OLD, "".join(f"{p}\n" for p in left))
+        ignores()
+    return True
+
+
+def move_send(panes):
+    """Tell Syncthing now what changed, and say what the other side must have to go on."""
+    wanted = {}
+    for pane in panes:
+        if project := project_of(pane["cwd"]):
+            wanted.setdefault("dev", set()).add(project)
+        if pane["agent"] == "agy":
+            agy()
+        for folder, path in conversation(pane["agent"], pane["id"]) if pane["agent"] else []:
+            wanted.setdefault(folder, set()).add(path)
+    me, out = api("system/status")["myID"], []
+    for folder, paths in wanted.items():
+        for path in paths:
+            start, state = time.time(), api(f"db/status?folder={folder}")["state"]
+            api(f"db/scan?folder={folder}&sub={urllib.parse.quote(path)}", method="POST")
+            print(f"  {folder} ({state}): {time.time() - start:.1f} s", file=sys.stderr)
+        out.append({"folder": folder, "paths": sorted(paths), "from": me,
+                    "sequence": api(f"db/status?folder={folder}")["sequence"]})
+    return out
+
+
+def move_wait(wanted):
+    """Wait until this side has what `move-send` said. It gives up when nothing moves."""
+    for want in wanted:
+        folder, paths = want["folder"], want["paths"]
+        last, since = None, time.time()
+        while True:
+            s = api(f"db/status?folder={folder}")
+            known = (s.get("remoteSequence") or {}).get(want["from"], 0)
+            missing = []
+            if s["needTotalItems"]:
+                need = api(f"db/need?folder={folder}&perpage=100000")
+                missing = [f["name"] for part in ("progress", "queued", "rest") for f in need.get(part) or []
+                           if any(p == "" or f["name"] == p or f["name"].startswith(p + "/") for p in paths)]
+            if known >= want["sequence"] and not missing:
+                break
+            now = (known, len(missing), s["needBytes"])
+            if now != last:
+                last, since = now, time.time()
+            elif time.time() - since > 60:
+                raise Stays(f"{len(missing)} files of {', '.join(paths)} do not arrive ({folder})"
+                            if missing else f"Syncthing has no connection ({folder})")
+            time.sleep(0.3)
+    return True
+
+
+def digest(agent, id):
+    if agent == "agy":
+        return steps(f"{AGY}/conversations/{id}.db")
+    for folder, path in conversation(agent, id):
+        if os.path.isfile(f"{FOLDERS[folder]}/{path}"):
+            return hashlib.sha256(open(f"{FOLDERS[folder]}/{path}", "rb").read()).hexdigest()
+
+
+def codex_finds(id):
+    """Codex keeps the path of each conversation. With `tokenhub run` it is below a directory of
+    that run, which is gone after it, and then Codex does not find the conversation."""
+    files = conversation("codex", id)
+    database_file = f"{HOME}/.codex/state_5.sqlite"
+    if files and os.path.exists(database_file):
+        db = database(database_file)
+        try:
+            db.execute("update threads set rollout_path = ? where id = ? and rollout_path like '/run/%'",
+                       (f"{FOLDERS[files[0][0]]}/{files[0][1]}", id))
+            db.commit()
+        except sqlite3.OperationalError as e:  # another version of Codex
+            print(f"{database_file}: {e}")
+        finally:
+            db.close()
+
+
+def move_digest(panes):
+    """The state of each conversation, to compare the two sides."""
+    for p in panes:
+        if p["agent"] == "codex":
+            codex_finds(p["id"])
+    if any(p["agent"] == "agy" for p in panes):
+        agy()
+    out = []
+    for p in panes:
+        try:
+            out.append(digest(p["agent"], p["id"]) if p["agent"] else None)
+        except (OSError, sqlite3.Error):
+            out.append(None)
+    return out
+
+
+def move_there(cwds):
+    return [os.path.isdir(c) for c in cwds]
+
+
+def move_stop(pids):
+    """End the agents and wait: they write the end of the conversation."""
+    waiting = [p for p in pids if os.path.exists(f"/proc/{p}")]
+    for sig, limit in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+        for pid in waiting:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        end = time.time() + limit
+        while waiting and time.time() < end:
+            time.sleep(0.1)
+            waiting = [p for p in waiting if alive(p)]
+    if waiting:
+        raise Stays("an agent does not end")
+    return True
+
+
+def alive(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def move():
+    asked = json.load(sys.stdin)
+    source, target = asked["from"], asked["to"]
+    if source and target:
+        raise Stays("Move the tab to this computer first: two petis do not know each other")
+    name = target or "this computer"
+    # A pane whose program ended has no process.
+    with ThreadPoolExecutor(2) as pool:
+        looking = pool.submit(on, source, "look", asked["panes"])
+        pool.submit(on, target, "there", []).result()
+        panes = looking.result()
+    agents = [p for p in panes if p["agent"]]
+    if any(p["id"] is None for p in agents):
+        raise Stays("Codex did not open a conversation yet, so there is nothing to continue")
+    cwds = sorted({p["cwd"] for p in agents})
+    if agents:
+        # All that can fail or take long comes before the agents end.
+        move_add(cwds)
+        on(target, "wait", on(source, "send", panes))
+        for cwd, there in zip(cwds, on(target, "there", cwds)):
+            if not there:
+                raise Stays(f"{cwd} is not on {name}. Only ~/dev without the files that git ignores is on both")
+    there = dict(zip(all_cwds := sorted({p["cwd"] for p in panes}), on(target, "there", all_cwds)))
+
+    def answer(pane, failed):
+        command = None
+        if pane["agent"]:
+            program, *flags = CONTINUE[pane["agent"]]
+            command = ["env", "TOKENHUB_AUTO=true", f"{HOME}/.local/bin/{program}", *([*flags, pane["id"]] if pane["saved"] else [])]
+        return {"cwd": pane["cwd"] if failed or there[pane["cwd"]] else None,
+                "back" if failed else "command": command}
+
+    try:
+        if agents:
+            on(source, "stop", [pid for p in agents for pid in p["pids"]])
+            # A conversation gets its file with the first message.
+            on(target, "wait", on(source, "send", panes))
+            if on(source, "digest", panes) != on(target, "digest", panes):
+                raise Stays(f"The conversation on {name} is not the same. It continues here")
+    except Stays:
+        json.dump({"panes": [answer(p, True) for p in panes]}, sys.stdout)
+        raise
+    json.dump({"panes": [answer(p, False) for p in panes]}, sys.stdout)
+
+
+def main():
+    match sys.argv[1:]:
+        case ["configure", peer, address, listen, kind]:
+            configure(peer, address, listen, kind)
+        case ["agy"]:
+            agy()
+        case ["agy-list"]:
+            for name in os.listdir(f"{AGY}/conversations"):
+                if name.endswith(".db"):
+                    print(name, changed_at(f"{AGY}/conversations/{name}"))
+        case ["agy-same"]:
+            agy_same(sys.stdin)
+        case ["ignores"]:
+            if ignores():
+                try:
+                    api("db/scan?folder=dev", method="POST")
+                except OSError as e:
+                    print("no scan:", e)
+        case ["two-way"]:
+            two_way()
+        case ["revert"]:
+            revert()
+        case ["status"]:
+            status()
+        case ["add", path]:
+            path = os.path.relpath(os.path.abspath(path), DEV) if os.path.exists(path) else path
+            left = [p for p in old() if p != path]
+            if len(left) == len(old()):
+                sys.exit(f"{path} is not on the list of old projects")
+            write(OLD, "".join(f"{p}\n" for p in left))
+            ignores() and api("db/scan?folder=dev", method="POST")
+        case ["move"]:
+            try:
+                move()
+            except Stays as e:
+                sys.stdout.flush()
+                sys.exit(str(e))
+        case [part] if part.startswith("move-") and (run := globals().get(part.replace("-", "_"))):
+            value = json.load(sys.stdin)
+            stdout, sys.stdout = sys.stdout, sys.stderr  # what the parts print is not the answer
+            try:
+                json.dump(run(value), stdout)
+            except Stays as e:
+                sys.exit(str(e))
+        case _:
+            sys.exit(__doc__)
+
+
+main()
