@@ -575,7 +575,8 @@ podman diff {c} | grep -E '^[ACD] /(etc|usr/local|opt)/' > "$dir/changed" || tru
 # Files of packages come with the package.
 cut -c3- "$dir/changed" | podman exec -i {c} sh -c 'xargs -r -d "\n" dpkg -S 2>/dev/null || true' \
   | sed 's/^[^/]*: //' > "$dir/owned"
-awk 'NR == FNR {{ owned[$0] = 1; next }} !(substr($0, 3) in owned)' "$dir/owned" "$dir/changed" | sed 's/^/file\t/'
+awk -v owned="$dir/owned" 'BEGIN {{ while ((getline path < owned) > 0) skip[path] = 1 }}
+  !(substr($0, 3) in skip) {{ print "file\t" $0 }}' "$dir/changed"
 podman exec {c} sh -c 'cd "$1" 2>/dev/null && find . -mindepth 1 -maxdepth 1 ! -lname "/usr/local/bin/*"' sh "$(podman inspect \
   --format '{{{{range .Mounts}}}}{{{{if eq .Type "volume"}}}}{{{{.Destination}}}}{{{{end}}}}{{{{end}}}}' {c})" \
   | sed 's:^\./:file\tA ~/.local/bin/:' || true"#

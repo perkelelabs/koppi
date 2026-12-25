@@ -1,10 +1,10 @@
 [Unit]
 Description=pytty without a window: its web page and its copy of the spaces
-ConditionPathExists=/usr/local/bin/pytty-headless
+ConditionPathExists=/usr/local/lib/pytty/bin/pytty-headless
 
 [Service]
 WorkingDirectory=%h
-ExecStart=/usr/local/bin/pytty-headless
+ExecStart=/usr/local/lib/pytty/bin/pytty-headless
 Restart=always
 RestartSec=3
 # The programs belong to tyttyy, which goes on.

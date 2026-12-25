@@ -80,7 +80,9 @@ another CPU than that of the host needs emulation there, and is slow.
 ## pytty and tyttyy as services
 
 - `tyttyy-listen.service` starts when the tyttyy of the recipe has `listen`.
-- `pytty.service` starts when `/usr/local/bin/pytty-headless` is there. Your layer brings it.
+- `pytty.service` starts when `/usr/local/lib/pytty/bin/pytty-headless` is there. Your layer brings it:
+  the whole folder `build/headless` that `just web build` of pytty makes, for the CPU of the image.
+  Settings are in `~/.config/pytty/config.toml`: `[web]` and `[cluster]` are off without it.
 
 Both ask tailscaled of the host who a visitor is, through `/run/tailscale/tailscaled.sock`, and both
 listen on 127.0.0.1. `substrate/serve.sh`, once on the host, brings them to the tailnet.

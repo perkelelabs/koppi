@@ -20,7 +20,7 @@ RUN (yes | unminimize || true) >/dev/null 2>&1; \
     && apt-get update && apt-get upgrade -y && apt-get install -y \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo locales tzdata \
       zsh bash-completion man-db less vim nano tmux file procps psmisc lsof strace \
-      ca-certificates curl wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
+      ca-certificates curl fontconfig wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
       unzip zip zstd xz-utils bzip2 bc \
       build-essential pkg-config cmake ninja-build clang lld gdb libssl-dev \
       python3 python3-venv python3-pip pipx nodejs npm golang-go rustup sqlite3 \
@@ -39,7 +39,7 @@ RUN cd /usr/local/lib/peti && ./fetch pins claude /usr/local/bin/claude && chmod
     && ln -s ../lib/codex/bin/codex /usr/local/bin/codex
 COPY --from=tyttyy /tyttyy /usr/local/bin/tyttyy
 # `peti rebuild` runs these lines in a new peti before it trusts it. Add your own.
-RUN printf '%s\n' 'claude --version' 'codex --version' 'tyttyy --version' 'git --version' \
+RUN printf '%s\n' 'claude --version' 'codex --version' 'tyttyy --version' 'tyttyy spawn -- true' 'git --version' \
       'node --version' 'python3 --version' > /usr/local/lib/peti/checks
 
 # The same user, uid and home path as on the substrate: paths in agent histories and in
@@ -51,12 +51,14 @@ RUN userdel -r ubuntu 2>/dev/null || true; \
     useradd --no-create-home --home-dir "$PETI_HOME" --uid "$PETI_UID" --shell /usr/bin/zsh \
       --groups sudo "$PETI_USER" \
     && echo "$PETI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/peti \
-    && chmod 440 /etc/sudoers.d/peti
+    && chmod 440 /etc/sudoers.d/peti \
+    && mkdir -p "$PETI_HOME/.local/bin" && chown -R "$PETI_USER:" "$PETI_HOME"
+# The volume of ~/.local/bin gets its owner from this directory.
 
 COPY root/ /
 # For logins, services and `podman exec`. The state of tyttyy is not in the home: two petis, or a
 # peti and its host, can share one home, and each has its own sessions.
-RUN sed -i "s/@USER@/$PETI_USER/" /etc/systemd/system/peti-home.service /etc/tmpfiles.d/peti.conf \
+RUN sed -i "s/@USER@/$PETI_USER/g" /etc/systemd/system/peti-home.service /etc/tmpfiles.d/peti.conf \
     && printf '%s\n' "PATH=$PETI_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
       LANG=en_US.UTF-8 CONTAINER_HOST=unix:///run/peti-podman/podman.sock \
       TYTTYY_STATE_DIR=/var/lib/peti/tyttyy DISABLE_AUTOUPDATER=1 > /etc/environment \
