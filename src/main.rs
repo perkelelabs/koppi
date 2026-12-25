@@ -22,6 +22,7 @@ const BASE: &[(&str, bool, &[u8])] = base![
     "Containerfile" false,
     "pins" false,
     "fetch" true,
+    "root/etc/skel/.zshrc" false,
     "root/etc/systemd/system/peti-home.service" false,
     "root/etc/systemd/system/user@.service.d/peti.conf" false,
     "root/etc/systemd/user/pytty.service" false,
