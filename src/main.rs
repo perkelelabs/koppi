@@ -506,7 +506,7 @@ fn image(verb: &str, words: &[&str]) -> Result<()> {
             let hash = image.hash(&user_of(LOCAL)?, own.as_deref());
             let image = plan::recipe_image("recipe", arch, &hash);
             quiet(on, &plan::has_image(&image))
-                .map_err(|_| format!("{on} has no image of this recipe: peti image build"))?;
+                .map_err(|_| format!("{on} has no {image}: peti image build"))?;
             let source = on_host(on, false, &plan::save(&image));
             let mut source_child = command(&source)
                 .stdin(Stdio::null())
