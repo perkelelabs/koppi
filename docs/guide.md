@@ -135,10 +135,11 @@ ssh my-host 'sudo sh -s' < substrate/serve.sh
 ```
 
 When your tailnet has no HTTPS yet, Tailscale prints a link to turn it on: open it, and run it again. The
-page is at `https://my-host.<your tailnet>.ts.net:9090`. On an iPhone, use Share > Add to Home Screen,
+page is at `https://my-host.<your tailnet>.ts.net`. On an iPhone, use Share > Add to Home Screen,
 and it opens like an app.
 
-**The page is a shell on your host.** Only the devices of your Tailscale user get in. Never put it
+**The page is a shell on your host.** Only the devices of your Tailscale user get in,
+and when `~/.config/tyttyy/devices` exists in the peti, only those that it lists. Never put it
 behind Tailscale Funnel or another public address.
 
 ## 5. The same projects on both sides (optional)
