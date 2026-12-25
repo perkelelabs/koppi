@@ -34,7 +34,10 @@ FOLDERS = {
 }
 # Never synced, whatever git says: a build makes them again, and they fit one computer only.
 JUNK = """target node_modules .venv venv __pycache__ .cache .next .turbo .gradle .zig-cache zig-out
-DerivedData .pytest_cache .mypy_cache .ruff_cache .DS_Store""".split()
+DerivedData .terraform .pytest_cache .mypy_cache .ruff_cache .DS_Store""".split()
+# Programs, libraries and kernel modules for a PC or an arm64 computer: the computers of the sync
+# can have different CPUs. Firmware for other chips stays in.
+MACHINES = {b"\x3e\x00", b"\xb7\x00"}
 # Files of a git command or a database that runs right now.
 BUSY = [".git/**.lock", ".git/**tmp_obj_*", ".git/**tmp_pack_*", ".git/**tmp_idx_*", ".git/gc.pid",
         "*.db-wal", "*.db-shm", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite3-wal", "*.sqlite3-shm"]
@@ -102,7 +105,28 @@ def rule(path):
     return "/" + re.sub(r"([\\*?\[\]{}])", r"\\\1", path.rstrip("/"))
 
 
+def for_one_cpu(path):
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return False
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return False
+    return head[:4] == b"\x7fELF" and head[18:20] in MACHINES
+
+
+def programs(top):
+    """The programs in the files of an agent, where nothing says what git ignores."""
+    return sorted(os.path.relpath(f"{directory}/{name}", top)
+                  for directory, _, names in os.walk(top) for name in names
+                  if for_one_cpu(f"{directory}/{name}"))
+
+
 def ignores():
+    text = "\n".join(["// Written by peti-sync."] + [rule(p) for p in programs(FOLDERS["agy-files"])]) + "\n"
+    if os.path.isdir(FOLDERS["agy-files"]):
+        write(f"{FOLDERS['agy-files']}/.stignore", text)
     left_out = old()
     if woken := [p for p in left_out if awake(p)]:
         left_out = [p for p in left_out if p not in woken]
@@ -118,6 +142,9 @@ def ignores():
             kept.update("/".join(parts[: i + 1]) for i, part in enumerate(parts) if part in JUNK)
         ignored = [p for p in git(repo, "ls-files", "-oiz", "--exclude-standard", "--directory")
                    if not os.path.basename(p.rstrip("/")).startswith((".env", "__pycache__", ".DS_Store"))]
+        # What git would add is source, but not a program that a build left there.
+        ignored += [p for p in git(repo, "ls-files", "-oz", "--exclude-standard")
+                    if for_one_cpu(f"{DEV}/{repo}/{p}")]
         return ([f"{repo}/{p}" for p in kept],
                 [f"{repo}/{p.rstrip('/')}" for p in ignored])
 

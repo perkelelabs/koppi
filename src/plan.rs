@@ -88,15 +88,66 @@ pub fn container(name: &str) -> String {
     format!("peti-{name}")
 }
 
-pub fn image(name: &str, tag: &str) -> String {
-    format!("localhost/peti-{name}:{tag}")
+/// The image that `peti rebuild` checked and that waits for its swap.
+pub fn next_image(name: &str) -> String {
+    format!("localhost/peti/next:{name}")
 }
 
-/// The first image. Its tag comes from its recipe: a changed recipe makes a new image.
-pub fn base_image(recipe: &str) -> String {
-    let fnv = |hash: u64, byte: u8| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    let hash = recipe.bytes().fold(0xcbf2_9ce4_8422_2325, fnv);
-    format!("localhost/peti-base:{hash:016x}")
+/// The name of the image of a recipe. The same recipe for the same user and CPU has the same
+/// name on each host, so an image that was sent there is found and not built again.
+pub fn recipe_image(kind: &str, arch: &str, hash: &str) -> String {
+    format!("localhost/peti/{kind}:{arch}-{hash}")
+}
+
+/// The newest image for a CPU.
+pub fn newest_image(arch: &str) -> String {
+    format!("localhost/peti/recipe:{arch}")
+}
+
+pub fn hash(parts: &[&[u8]]) -> String {
+    let fnv = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    // The length keeps the border between two parts.
+    let hash = parts.iter().fold(0xcbf2_9ce4_8422_2325, |hash, part| {
+        let hash = part.len().to_le_bytes().iter().fold(hash, fnv);
+        part.iter().fold(hash, fnv)
+    });
+    format!("{hash:016x}")
+}
+
+/// The name of a CPU in images, from that of `uname -m` or itself.
+pub fn arch(name: &str) -> Option<&'static str> {
+    match name.trim() {
+        "x86_64" | "amd64" => Some("amd64"),
+        "aarch64" | "arm64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// A tar archive of `(path, is a program, content)`. A path has at most 100 bytes.
+pub fn tar(files: &[(&str, bool, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (path, program, content) in files {
+        let mut header = [0u8; 512];
+        let mut put = |at: usize, text: &str| {
+            header[at..at + text.len()].copy_from_slice(text.as_bytes());
+        };
+        put(0, path);
+        put(100, if *program { "0000755" } else { "0000644" });
+        put(108, "0000000");
+        put(116, "0000000");
+        put(124, &format!("{:011o}", content.len()));
+        put(136, "00000000000");
+        put(148, "        ");
+        put(156, "0");
+        put(257, "ustar\x0000");
+        let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(content);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
 }
 
 pub fn args(words: &[&str]) -> Vec<String> {
@@ -141,12 +192,12 @@ pub fn on_host(host: &str, tty: bool, command: &[String]) -> Vec<String> {
     line
 }
 
-/// `podman create` for a peti from `image`.
-pub fn create(name: &str, image: &str, user: &User) -> Vec<String> {
+/// `podman create` of the container `container` for the peti `name` from `image`.
+pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<String> {
     let User { uid, home, .. } = user;
     let mut line = args(&["podman", "create", "--pull=never", "--systemd=always"]);
     line.extend([
-        format!("--name={}", container(name)),
+        format!("--name={container}"),
         format!("--hostname={name}"),
         "--label=peti=1".to_owned(),
         // The user has the same uid on both sides, and systemd still starts as root.
@@ -166,6 +217,12 @@ pub fn create(name: &str, image: &str, user: &User) -> Vec<String> {
         // Sibling containers instead of nested ones. Their mounts work, because the home has
         // the same path here and on the host.
         format!("--volume=/run/user/{uid}/podman:/run/peti-podman"),
+        // For tailscaled of the host. Its own directory is a new one after each restart, and it
+        // may come after the peti.
+        "--volume=/run:/run/peti-host:ro".to_owned(),
+        // Programs come from the recipe, and those of the home can be for another CPU. This
+        // directory belongs to the container and goes with it.
+        format!("--volume={home}/.local/bin"),
         image.to_owned(),
     ]);
     line
@@ -209,27 +266,6 @@ pub fn exec(name: &str, user: &User, tty: bool, command: &[String]) -> Vec<Strin
     line
 }
 
-/// The first commands in a new peti, as root: what depends on the user.
-///
-/// The systemd of the user does not read units from the home. The home can be that of a
-/// computer in use, and its services (a token server, a bot) must not run a second time.
-pub fn prepare(name: &str, user: &User) -> Vec<String> {
-    let script = format!(
-        r#"set -e
-install -d -o {uid} -g {uid} -m 700 /var/lib/peti /var/lib/peti/tyttyy
-grep -q TYTTYY_STATE_DIR /etc/environment 2>/dev/null || cat >> /etc/environment <<END
-CONTAINER_HOST=unix:///run/peti-podman/podman.sock
-TYTTYY_STATE_DIR=/var/lib/peti/tyttyy
-END
-systemctl start user@{uid}.service"#,
-        uid = user.uid
-    );
-    let mut line = args(&["podman", "exec", "--user=0"]);
-    line.push(container(name));
-    line.extend(["sh".to_owned(), "-c".to_owned(), script]);
-    line
-}
-
 /// Starts the peti when its host starts. Not `podman-restart.service`: that one also starts
 /// each other container of the user that has a restart policy.
 pub fn enable_at_boot(name: &str) -> Vec<String> {
@@ -269,61 +305,331 @@ systemctl --user daemon-reload"#
     vec!["sh".to_owned(), "-c".to_owned(), script]
 }
 
-pub fn build(image: &str, user: &User) -> Vec<String> {
-    let mut line = args(&["podman", "build", "--tag", image]);
-    line.push(format!("--build-arg=PETI_USER={}", user.name));
-    line.push(format!("--build-arg=PETI_UID={}", user.uid));
-    line.push(format!("--build-arg=PETI_HOME={}", user.home));
-    line.push("-".to_owned());
+fn shell(script: String) -> Vec<String> {
+    vec!["sh".to_owned(), "-c".to_owned(), script]
+}
+
+/// `docker` on a host without podman, such as a Mac, where a login over ssh has a short PATH.
+const ENGINE: &str = r#"PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+engine=$(command -v podman || command -v docker) || { echo "no podman or docker" >&2; exit 1; }"#;
+
+/// What a build is for.
+pub struct Build<'a> {
+    pub user: &'a User,
+    pub arch: &'a str,
+    pub hash: &'a str,
+    pub day: &'a str,
+}
+
+/// Builds `image` from the directory that comes as a tar archive on stdin.
+pub fn build(image: &str, base: Option<&str>, build: &Build) -> Vec<String> {
+    let User { name, uid, home } = build.user;
+    let mut options = vec![
+        format!("--platform=linux/{}", build.arch),
+        format!("--tag={image}"),
+        format!("--build-arg=PETI_USER={name}"),
+        format!("--build-arg=PETI_UID={uid}"),
+        format!("--build-arg=PETI_HOME={home}"),
+        format!("--build-arg=PETI_DAY={}", build.day),
+        format!("--label=peti.recipe={}", build.hash),
+        format!("--label=peti.user={name}"),
+        format!("--label=peti.uid={uid}"),
+        format!("--label=peti.home={home}"),
+    ];
+    options.extend(base.map(|base| format!("--build-arg=PETI_BASE={base}")));
+    let options: Vec<String> = options.iter().map(|option| quote(option)).collect();
+    shell(format!(
+        r#"set -e; {ENGINE}
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT; tar -x -C "$dir"
+"$engine" build {} --file "$dir/Containerfile" "$dir" >&2"#,
+        options.join(" ")
+    ))
+}
+
+/// Recipe, user, uid and home of an image.
+pub fn labels(image: &str) -> Vec<String> {
+    let label = |name| format!("{{{{index .Config.Labels \"peti.{name}\"}}}}");
+    let format = ["recipe", "user", "uid", "home"].map(label).join("\t");
+    shell(format!(
+        "{ENGINE}\n\"$engine\" image inspect --format '{format}' {image}"
+    ))
+}
+
+pub fn has_image(image: &str) -> Vec<String> {
+    shell(format!(
+        "{ENGINE}\n\"$engine\" image inspect {image} >/dev/null"
+    ))
+}
+
+pub fn tag(image: &str, name: &str) -> Vec<String> {
+    shell(format!("{ENGINE}\n\"$engine\" tag {image} {name}"))
+}
+
+/// The image on stdout, for [`load`] on another host.
+pub fn save(image: &str) -> Vec<String> {
+    shell(format!(
+        "{ENGINE}\n\"$engine\" save {image} | zstd -q -T0 -3"
+    ))
+}
+
+pub fn load() -> Vec<String> {
+    shell(format!("{ENGINE}\nzstd -q -d | \"$engine\" load >&2"))
+}
+
+/// The files of the image on stdout, as one archive without layers.
+pub fn export(image: &str) -> Vec<String> {
+    shell(format!(
+        r#"set -e; {ENGINE}
+id=$("$engine" create {image} true); trap '"$engine" rm "$id" >/dev/null' EXIT
+"$engine" export "$id" | zstd -q -T0 -19"#
+    ))
+}
+
+/// A session of tyttyy in a peti.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub id: String,
+    running: bool,
+    status: String,
+    foreground: String,
+    pub title: String,
+}
+
+/// The sessions of a peti, one on each line for [`Session::parse`].
+pub fn sessions_query() -> Vec<String> {
+    shell(
+        r#"list=$(tyttyy list --json) && printf '%s' "$list" | jq -r '.[] | [.id,
+(if .state == "running" then "running" else "ended" end), .status // "", .foreground_process // "",
+(.title // "" | if . == "" then "-" else . end)] | @tsv'"#
+            .to_owned(),
+    )
+}
+
+impl Session {
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.split('\t');
+        let mut next = || fields.next().map(str::to_owned);
+        Some(Self {
+            id: next()?,
+            running: next()? == "running",
+            status: next()?,
+            foreground: next()?,
+            title: next()?,
+        })
+    }
+
+    pub fn runs(&self) -> bool {
+        self.running
+    }
+
+    /// Would a swap now interrupt something? An agent says so itself. Without a report, a shell that
+    /// waits for a command does nothing, and all else may do something.
+    pub fn works(&self) -> bool {
+        let shell = ["sh", "bash", "zsh", "fish", "dash", "nu"];
+        let at_prompt = shell.contains(&self.foreground.trim_start_matches('-'));
+        self.running
+            && match self.status.as_str() {
+                "" => !at_prompt,
+                status => status == "working",
+            }
+    }
+
+    pub fn describe(&self) -> String {
+        let what = match (self.status.as_str(), self.foreground.as_str()) {
+            ("", "") => "no report",
+            ("", foreground) => foreground,
+            (status, _) => status,
+        };
+        format!("{} {what}: {}", self.id, self.title)
+    }
+}
+
+/// A shell function `ready <container>`: waits until systemd of the user and tyttyy answer.
+fn ready(user: &User) -> String {
+    let words = |line: Vec<String>| line.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
+    let exec = words(environment(user));
+    let inside = quote(r#"test -S "$XDG_RUNTIME_DIR/systemd/private" && tyttyy list --json"#);
+    format!(
+        r#"ready() {{
+  n=0
+  until podman exec --user={} {exec} "$1" sh -c {inside} >/dev/null 2>&1; do
+    n=$((n + 1)); [ $n -lt 90 ] || return 1; sleep 0.5
+  done
+}}"#,
+        user.uid
+    )
+}
+
+/// Runs `script` as a unit of the host, to its end also when the connection breaks: a peti that is
+/// stopped and not yet started again must not stay so. It writes nothing before the end.
+fn to_the_end(script: String) -> Vec<String> {
+    let mut line = args(&[
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--wait",
+        "--collect",
+        "--pipe",
+    ]);
+    line.extend(shell(script));
     line
 }
 
-/// The directory with the layers of a peti, below the home of each host.
-pub fn layers(name: &str) -> String {
-    format!(".cache/peti/layers/{name}")
+/// Stops the peti and starts `image` in its place. The old container stays as `peti-<name>-old`,
+/// and comes back when the new one does not start.
+pub fn swap(name: &str, image: &str, user: &User) -> Vec<String> {
+    let c = container(name);
+    let create = create(name, &format!("{c}-new"), image, user);
+    let create: Vec<String> = create.iter().map(|word| quote(word)).collect();
+    to_the_end(format!(
+        r#"{ready}
+podman container exists {c}-new && podman rm -f -v {c}-new >/dev/null
+error=$({create} 2>&1 >/dev/null) || {{ echo "$error" >&2; exit 1; }}
+if podman container exists {c}-old; then
+  image=$(podman inspect --format '{{{{.Image}}}}' {c}-old)
+  podman rm -f -v {c}-old >/dev/null 2>&1
+  podman rmi "$image" >/dev/null 2>&1
+fi
+podman stop {c} >/dev/null 2>&1
+podman rename {c} {c}-old || {{ podman start {c} >/dev/null; podman rm {c}-new >/dev/null; exit 1; }}
+podman rename {c}-new {c}
+error=$(podman start {c} 2>&1 >/dev/null) && ready {c} && exit 0
+podman rm -f -v {c} >/dev/null 2>&1
+podman rename {c}-old {c}; podman start {c} >/dev/null 2>&1
+echo "the new peti did not start, and the old one runs again: $error" >&2; exit 1"#,
+        ready = ready(user),
+        create = create.join(" "),
+    ))
 }
 
-/// Puts the layers of `image` in [`layers`], next to those of earlier moves.
-pub fn save_layers(name: &str, image: &str) -> Vec<String> {
-    let dir = layers(name);
-    let script = format!(
-        r#"set -e; cd; mkdir -p {dir}; rm -f {dir}/index.json
-podman push --quiet --compress=false {image} oci:"$HOME"/{dir}:moved"#
-    );
-    vec!["sh".to_owned(), "-c".to_owned(), script]
+/// Changes the places of the peti and the old one.
+pub fn back(name: &str, user: &User) -> Vec<String> {
+    let c = container(name);
+    to_the_end(format!(
+        r#"{ready}
+podman container exists {c}-old || {{ echo "there is no old one: {c}-old" >&2; exit 1; }}
+change() {{
+  podman stop {c} >/dev/null 2>&1
+  podman rename {c} {c}-swap && podman rename {c}-old {c} && podman rename {c}-swap {c}-old
+  podman start {c} >/dev/null 2>&1
+}}
+change; ready {c} && exit 0
+change
+echo "the old peti did not start, and the new one runs again" >&2; exit 1"#,
+        ready = ready(user),
+    ))
 }
 
-pub fn load_layers(name: &str) -> Vec<String> {
-    let (dir, moved) = (layers(name), image(name, "moved"));
-    let script = format!(
-        r#"set -e; id=$(podman pull --quiet oci:"$HOME"/{dir}:moved); podman tag "$id" {moved}
-podman untag docker.io/library/moved:latest 2>/dev/null || true"#
-    );
-    vec!["sh".to_owned(), "-c".to_owned(), script]
+/// Starts `image` with an empty home and no network, checks it, and removes it again.
+pub fn check(name: &str, image: &str, user: &User) -> Vec<String> {
+    let c = format!("{}-test", container(name));
+    let home = "$test_home";
+    let mut create = create(name, &c, image, user);
+    let mounts = [
+        format!("--volume={0}:{0}", user.home),
+        format!("--volume=/run/user/{}/podman:/run/peti-podman", user.uid),
+        "--volume=/run:/run/peti-host:ro".to_owned(),
+        "--network=host".to_owned(),
+    ];
+    create.retain(|word| !mounts.contains(word));
+    let image = create.pop().expect("the image is the last word");
+    let create: Vec<String> = create.iter().map(|word| quote(word)).collect();
+    let words = |line: Vec<String>| line.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
+    shell(format!(
+        r#"{ready}
+mkdir -p "$HOME/.cache/peti"; test_home=$(mktemp -d "$HOME/.cache/peti/test-XXXXXX") || exit 1
+mkdir -p "{home}/.local/bin"
+podman container exists {c} && podman rm -f -v {c} >/dev/null
+trap 'podman rm -f -v {c} >/dev/null 2>&1; podman unshare rm -rf "{home}"' EXIT
+{create} --network=none --volume="{home}":{user_home} {image} >/dev/null && podman start {c} >/dev/null || exit 1
+fail() {{ echo "$1" >&2; exit 1; }}
+state=$(podman exec {c} timeout 90 systemctl is-system-running --wait)
+[ "$state" = running ] || fail "systemd is $state: $(podman exec {c} systemctl --failed --plain --no-legend)"
+ready {c} || fail "systemd of the user or tyttyy does not answer"
+podman exec {c} cat /usr/local/lib/peti/checks > "{home}/checks" || fail "the image has no list of checks"
+while read -r line; do
+  out=$(podman exec --user={uid} {environment} {c} timeout 60 sh -c "$line" </dev/null 2>&1) \
+    || fail "failed: $line: $out"
+  echo "$line: $(printf '%s\n' "$out" | head -n 1)"
+done < "{home}/checks""#,
+        ready = ready(user),
+        create = create.join(" "),
+        user_home = quote(&user.home),
+        uid = user.uid,
+        environment = words(environment(user)),
+    ))
 }
 
-/// `None` when no side is this computer: rsync cannot do that.
-pub fn copy_layers(dir: &str, source: &str, target: &str) -> Option<Vec<String>> {
-    let place = |host: &str| match host {
-        LOCAL => format!("{dir}/"),
-        host => format!("{host}:{dir}/"),
+/// What the peti has beyond its image: packages by hand, and files outside of packages.
+pub fn diff(name: &str) -> Vec<String> {
+    let c = container(name);
+    shell(format!(
+        r#"set -e
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+image=$(podman inspect --format '{{{{.Image}}}}' {c})
+podman exec {c} apt-mark showmanual | LC_ALL=C sort > "$dir/here"
+podman run --rm --network=none --entrypoint= "$image" apt-mark showmanual | LC_ALL=C sort > "$dir/recipe"
+LC_ALL=C comm -23 "$dir/here" "$dir/recipe" | sed 's/^/package\t+ /'
+LC_ALL=C comm -13 "$dir/here" "$dir/recipe" | sed 's/^/package\t- /'
+podman diff {c} | grep -E '^[ACD] /(etc|usr/local|opt)/' > "$dir/changed" || true
+# Files of packages come with the package.
+cut -c3- "$dir/changed" | podman exec -i {c} sh -c 'xargs -r -d "\n" dpkg -S 2>/dev/null || true' \
+  | sed 's/^[^/]*: //' > "$dir/owned"
+awk 'NR == FNR {{ owned[$0] = 1; next }} !(substr($0, 3) in owned)' "$dir/owned" "$dir/changed" | sed 's/^/file\t/'
+podman exec {c} sh -c 'cd "$1" 2>/dev/null && find . -mindepth 1 -maxdepth 1 ! -lname "/usr/local/bin/*"' sh "$(podman inspect \
+  --format '{{{{range .Mounts}}}}{{{{if eq .Type "volume"}}}}{{{{.Destination}}}}{{{{end}}}}{{{{end}}}}' {c})" \
+  | sed 's:^\./:file\tA ~/.local/bin/:' || true"#
+    ))
+}
+
+/// The lines of [`diff`] for a person: without what each peti writes itself, and one line for a
+/// directory that is new as a whole.
+pub fn readable_diff(text: &str) -> Vec<String> {
+    const NOISE: [&str; 13] = [
+        "/etc/.pwd.lock",
+        "/etc/.updated",
+        "/etc/alternatives",
+        "/etc/environment",
+        "/etc/group-",
+        "/etc/hostname",
+        "/etc/hosts",
+        "/etc/ld.so.cache",
+        "/etc/localtime",
+        "/etc/machine-id",
+        "/etc/mtab",
+        "/etc/resolv.conf",
+        "/etc/timezone",
+    ];
+    let below = |path: &str, top: &str| {
+        path.strip_prefix(top)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    if source != LOCAL && target != LOCAL {
-        return None;
+    let files: Vec<(&str, &str)> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("file\t")?.split_once(' '))
+        .filter(|(_, path)| !NOISE.iter().any(|noise| below(path, noise)))
+        .collect();
+    let parent_of = |top: &str, path: &str| path != top && below(path, top);
+    let packages = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("package\t"));
+    let mut lines: Vec<String> = packages.map(|line| format!("apt  {line}")).collect();
+    for (kind, path) in &files {
+        let in_new = files
+            .iter()
+            .any(|(k, top)| *k == "A" && parent_of(top, path));
+        // A changed directory has a line only because of what is in it.
+        let holder = *kind == "C" && files.iter().any(|(_, other)| parent_of(path, other));
+        if !in_new && !holder {
+            let sign = match *kind {
+                "A" => '+',
+                "D" => '-',
+                _ => '~',
+            };
+            lines.push(format!("file {sign} {path}"));
+        }
     }
-    let (from, to) = (place(source), place(target));
-    let script = r#"cd; exec rsync -a --mkpath --partial --compress --compress-choice=zstd -e "ssh -o BatchMode=yes" "$1" "$2""#;
-    Some(args(&["sh", "-c", script, "peti", &from, &to]))
-}
-
-/// The saves to remove: all but the newest `keep`. A tag of a save is a time, so the order
-/// of the names is the order of the saves.
-pub fn old_saves(tags: &[String], keep: usize) -> Vec<String> {
-    let save = |tag: &&String| tag.len() == 15 && tag.starts_with("20");
-    let mut saves: Vec<String> = tags.iter().filter(save).cloned().collect();
-    saves.sort();
-    saves.truncate(saves.len().saturating_sub(keep));
-    saves
+    lines
 }
 
 #[cfg(test)]
@@ -384,7 +690,7 @@ mod tests {
 
     #[test]
     fn a_peti_has_the_home_at_the_same_path_and_its_own_session_directory() {
-        let create = create("main", "img", &user());
+        let create = create("main", "peti-main", "img", &user());
         assert!(create.contains(&"--volume=/home/user:/home/user".to_owned()));
         assert_eq!(create.last().unwrap(), "img");
         let exec = exec("main", &user(), false, &args(&["tyttyy", "serve"]));
@@ -402,7 +708,7 @@ mod tests {
     #[test]
     fn a_peti_starts_nothing_but_itself_on_its_host() {
         assert!(
-            !create("main", "img", &user())
+            !create("main", "peti-main", "img", &user())
                 .iter()
                 .any(|a| a.contains("restart"))
         );
@@ -412,23 +718,90 @@ mod tests {
     }
 
     #[test]
-    fn layers_go_straight_only_when_one_side_is_here() {
-        let copy = copy_layers("d", LOCAL, "far").unwrap();
-        assert_eq!(copy[4..], args(&["d/", "far:d/"]));
-        let copy = copy_layers("d", "far", LOCAL).unwrap();
-        assert_eq!(copy[4..], args(&["far:d/", "d/"]));
-        assert_eq!(copy_layers("d", "far", "other"), None);
+    fn a_tar_archive_is_what_tar_reads() {
+        let tar = tar(&[
+            ("Containerfile", false, b"FROM x\n"),
+            ("root/a", true, &[b'a'; 512]),
+        ]);
+        assert_eq!(tar.len(), 512 + 512 + 512 + 512 + 1024);
+        assert_eq!(&tar[..13], b"Containerfile");
+        assert_eq!(&tar[257..265], b"ustar\x0000");
+        assert_eq!(&tar[124..135], b"00000000007");
+        let sum: u32 = tar[..512]
+            .iter()
+            .enumerate()
+            .map(|(at, &byte)| u32::from(if (148..156).contains(&at) { b' ' } else { byte }))
+            .sum();
+        assert_eq!(&tar[148..156], format!("{sum:06o}\0 ").as_bytes());
+        assert_eq!(&tar[1024 + 100..1024 + 107], b"0000755");
     }
 
     #[test]
-    fn only_the_oldest_saves_go_and_never_another_tag() {
-        let tags = args(&[
-            "latest",
-            "20261223-010000",
-            "20261221-010000",
-            "20261222-010000",
-        ]);
-        assert_eq!(old_saves(&tags, 2), args(&["20261221-010000"]));
-        assert!(old_saves(&tags, 5).is_empty());
+    fn the_name_of_an_image_says_what_is_in_it() {
+        assert_ne!(hash(&[b"ab", b"c"]), hash(&[b"a", b"bc"]));
+        assert_eq!(hash(&[b"ab"]), hash(&[b"ab"]));
+        assert_eq!(arch("aarch64\n"), Some("arm64"));
+        assert_eq!(arch("riscv64"), None);
+    }
+
+    #[test]
+    fn a_session_works_when_its_agent_says_so_or_a_command_runs() {
+        let works = |state: &str, status: &str, foreground: &str| {
+            Session::parse(&format!("1\t{state}\t{status}\t{foreground}\tmy title"))
+                .unwrap()
+                .works()
+        };
+        assert!(works("running", "working", "claude"));
+        assert!(works("running", "", "cargo") && works("running", "", ""));
+        for (state, status, foreground) in [
+            ("running", "idle", "claude"),
+            ("running", "blocked", "claude"),
+            ("running", "done", "claude"),
+            ("running", "", "zsh"),
+            ("running", "", "-bash"),
+            ("ended", "working", "claude"),
+        ] {
+            assert!(
+                !works(state, status, foreground),
+                "{state} {status} {foreground}"
+            );
+        }
+        assert_eq!(Session::parse("1\trunning"), None);
+    }
+
+    #[test]
+    fn a_check_touches_neither_the_home_nor_the_network() {
+        let script = check("main", "img", &user()).pop().unwrap();
+        assert!(script.contains("--network=none") && !script.contains("--network=host"));
+        assert!(!script.contains("--volume=/home/user:/home/user"));
+        assert!(!script.contains("/run/peti-podman "));
+        assert!(script.contains(r#"--volume="$test_home":/home/user img"#));
+    }
+
+    #[test]
+    fn a_swap_removes_only_the_container_that_is_older_than_the_old_one() {
+        let script = swap("main", "img", &user()).pop().unwrap();
+        let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text}"));
+        assert!(at("podman create") < at("podman stop peti-main "));
+        assert!(at("podman rename peti-main peti-main-old") < at("podman rename peti-main-new"));
+        assert!(script.contains("--name=peti-main-new"));
+    }
+
+    #[test]
+    fn a_diff_names_what_a_person_did() {
+        let text = "package\t+ cmatrix\nfile\tC /etc/hosts\nfile\tC /etc/ssh\n\
+                    file\tA /etc/ssh/my.conf\nfile\tA /opt/tool\nfile\tA /opt/tool/bin/x\n\
+                    file\tC /etc/locale.gen\nfile\tD /etc/motd\nfile\tA /etc/hostsx";
+        assert_eq!(
+            readable_diff(text),
+            args(&[
+                "apt  + cmatrix",
+                "file + /etc/ssh/my.conf",
+                "file + /opt/tool",
+                "file ~ /etc/locale.gen",
+                "file - /etc/motd",
+                "file + /etc/hostsx",
+            ])
+        );
     }
 }

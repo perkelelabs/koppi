@@ -1,0 +1,13 @@
+[Unit]
+Description=Give the home of the user what a new home lacks
+After=local-fs.target
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@USER@
+ExecStart=/usr/local/lib/peti/home
+
+[Install]
+WantedBy=multi-user.target

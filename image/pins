@@ -1,0 +1,8 @@
+# Programs that the recipe downloads: <name> <version> <arch> <sha256 or sha512> <url>
+# `fetch` checks them in the build, and `update-pins` writes newer versions here.
+claude 2.1.358 amd64 b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude
+claude 2.1.358 arm64 8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401 https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64/claude
+codex 0.180.0 amd64 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-x86_64-unknown-linux-musl.tar.gz
+codex 0.180.0 arm64 bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8 https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-aarch64-unknown-linux-musl.tar.gz
+zig 0.16.0 amd64 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+zig 0.16.0 arm64 ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17 https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz

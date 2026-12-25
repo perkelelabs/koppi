@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Writes the newest versions and their checksums into pins files: update-pins <file>...
+
+It knows releases on GitHub, Claude Code and Antigravity (agy), and leaves other lines alone.
+Look at the diff before you commit it."""
+import json, re, sys, urllib.request
+
+CLAUDE = "https://downloads.claude.ai/claude-code-releases"
+AGY = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+
+
+def get(url):
+    return urllib.request.urlopen(url, timeout=60).read().decode()
+
+
+def newest(name, version, arch, url):
+    """(version, checksum, url), or None when nobody knows a newer one."""
+    if name == "claude":
+        new = get(f"{CLAUDE}/latest").strip()
+        platform = {"amd64": "linux-x64", "arm64": "linux-arm64"}[arch]
+        manifest = json.loads(get(f"{CLAUDE}/{new}/manifest.json"))
+        return new, manifest["platforms"][platform]["checksum"], f"{CLAUDE}/{new}/{platform}/claude"
+    if name == "agy":
+        manifest = json.loads(get(f"{AGY}/linux_{arch}.json"))
+        return manifest["version"], manifest["sha512"], manifest["url"]
+    github = re.match(r"https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/(.+)", url)
+    if not github:
+        return None
+    repo, tag, asset = github.groups()
+    release = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest"))
+    new = release["tag_name"].removeprefix(tag.split(version)[0])
+    asset = asset.replace(version, new)
+    found = next(a for a in release["assets"] if a["name"] == asset)
+    return new, found["digest"].removeprefix("sha256:"), found["browser_download_url"]
+
+
+for path in sys.argv[1:]:
+    lines = []
+    for line in open(path):
+        if line.strip() and not line.startswith("#"):
+            name, version, arch, _, url = line.split()
+            found = newest(name, version, arch, url)
+            if found:
+                if found[0] != version:
+                    print(f"{name} {arch}: {version} -> {found[0]}")
+                line = f"{name} {found[0]} {arch} {found[1]} {found[2]}\n"
+        lines.append(line)
+    with open(path, "w") as f:
+        f.writelines(lines)

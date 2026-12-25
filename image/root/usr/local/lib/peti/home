@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs as the user at each start of the peti. It never replaces a file of the home.
+set -eu
+cd
+if [ ! -e .zshrc ]; then cp -rn /etc/skel/. .; fi
+# Hooks and settings of agents name ~/.local/bin/<program>. The programs come from the recipe.
+mkdir -p .local/bin
+for program in /usr/local/bin/*; do
+  link=.local/bin/${program##*/}
+  if [ ! -e "$link" ]; then ln -sfn "$program" "$link"; fi
+done

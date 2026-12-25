@@ -1,16 +1,17 @@
 # peti
 
 One big Ubuntu container that is used like a computer. Agents and shells live there and not on
-the laptop: pytty and the phone only show them. A peti can move to another host.
+the laptop: pytty and the phone only show them. A peti is a recipe plus your home, so it can be
+made again at any time and on any host.
 
 ## Parts
 
-- **peti**: a podman container with systemd, `apt`, your home and your agents. It changes with
-  use, and `peti save` keeps the installed system. It is not made again from a recipe.
+- **peti**: a podman container with systemd, `apt`, your home and your agents. All that is installed
+  comes from a recipe: the base here, and your own layer on it ([docs/recipe.md](docs/recipe.md)).
 - **substrate**: the host of petis. Any Linux with ssh, podman and the same user (name, uid,
   home path). `substrate/` makes a thin VM for it on Proxmox.
-- **web**: the web version of [pytty](https://github.com/perkelelabs/pytty) in a peti, for the phone and
-  for any browser.
+- [pytty](https://github.com/perkelelabs/pytty) runs in the peti too, without a window, and gives the
+  phone and any browser the same tabs.
 - [tyttyy](https://github.com/perkelelabs/tyttyy) in the peti keeps the sessions alive.
 
 ## From nothing
@@ -21,9 +22,8 @@ the same name. It can also be the same computer: leave `my-host` out.
 ```sh
 git clone https://github.com/perkelelabs/peti && peti/build.sh install     # -> ~/.local/bin/peti
 git clone https://github.com/perkelelabs/tyttyy && tyttyy/scripts/build.sh install-static
-ssh my-host mkdir -p .local/bin && scp ~/.local/bin/tyttyy my-host:.local/bin/
-peti new main my-host
-peti shell main              # install your agents here, such as claude, and log in
+peti new main my-host        # builds the image on the host, which takes a while
+peti shell main              # claude and codex are there: log in
 ```
 
 Then [pytty](https://github.com/perkelelabs/pytty) shows it (below), and a browser (Web).
@@ -38,8 +38,9 @@ when something does not work.
 ```sh
 peti new main my-host        # the first one builds the image, a few minutes
 peti shell main              # a login shell
-peti save main               # after a large installation
-peti move main local         # stop, save, copy, start; also back
+peti diff main               # what you installed by hand and the recipe does not have
+peti rebuild main            # a new one from the recipe; swaps when no session works
+peti back main               # the one from before the swap
 peti list
 ```
 
@@ -55,28 +56,28 @@ transport = ["peti", "connect", "main"]
 ## What to know
 
 - **The home is not in the image.** It is a directory of the host, at the same path inside.
-  `peti move` moves the installed system only.
+- **`apt install` works, but only the recipe stays.** A rebuild drops the rest, and `peti diff`
+  shows it before. `~/.local/bin` belongs to the container as well.
 - **Services in `~/.config/systemd/user` do not start in a peti**: they belong to the computer
   whose home it is. Services of a peti go to `/etc/systemd/user` inside it.
 - `podman` inside is that of the host: containers run next to the peti, not in it.
 - The peti has the network of its host: a server on `localhost:3000` is on the host too.
-- A move ends all programs. Agents continue with their `--resume`.
-- The old container stays on the source as `peti-<name>-old`, as a way back.
+- A swap ends all programs. Agents continue with their `--resume`. The old container stays as
+  `peti-<name>-old`, as a way back.
 - A peti is not a wall. A program in it can do what you can do on the host.
 
 ## Web
 
-`substrate/deploy.sh <build of pytty-web> [<peti>] [<host>]` installs the web version of pytty
-(`docs/web.md` there) into a peti and starts it at `https://<host>.<tailnet>.ts.net`. The host needs
-`~/.config/peti/hub.env` with the line `PETI_OWNER=<your Tailscale login>` (and `PETI_AGENT=<command>`
-when the New Agent button starts something else than `claude`): `tailscale serve` says who
-asks, and all others get 403. Never put it behind Funnel. Links to `http://127.0.0.1:<port>/` open
-through the ports 9001 to 9008.
+pytty in the peti serves its web page and talks to your other pyttys, and `tyttyy listen` gives them
+the sessions. Both come with the recipe ([docs/recipe.md](docs/recipe.md)) and answer only the devices of
+your Tailscale user. `substrate/serve.sh`, once on the host, brings them to the tailnet. Never put them behind
+Funnel.
 
 ## Copies from the laptop
 
 - `sync/setup.sh`, `sync/peti-sync`: two-way sync of `~/dev` and of the conversations of Claude,
-  Codex and agy, with Syncthing over the tailnet. Left out: builds, what git ignores (not `.env`) and
+  Codex and agy, with Syncthing over the tailnet. Left out: builds, what git ignores (not `.env`),
+  programs for one CPU, since the computers can differ, and
   old projects (`~/.config/peti-sync/old`; `peti-sync add <project>` takes one in, and so does
   a Claude session in it). Replaced and deleted files stay in `~/.local/state/peti-sync/versions`
   for 30 days. Work on one project on one computer at a time: two at once make

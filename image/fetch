@@ -1,0 +1,12 @@
+#!/bin/sh
+# Downloads a program of a pins file for this CPU and checks it: fetch <pins file> <name> <target>
+set -eu
+line=$(awk -v name="$2" -v arch="$(dpkg --print-architecture)" '$1 == name && $3 == arch' "$1")
+if [ -z "$line" ]; then echo "fetch: $1 has no $2 for this CPU" >&2; exit 1; fi
+read -r _ version _ sum url <<END
+$line
+END
+echo "fetch: $2 $version" >&2
+curl -fsSL --retry 3 -o "$3" "$url"
+case ${#sum} in 64) check=sha256sum ;; 128) check=sha512sum ;; *) echo "fetch: $2 has no checksum" >&2; exit 1 ;; esac
+echo "$sum  $3" | "$check" -c - >&2

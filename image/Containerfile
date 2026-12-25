@@ -1,14 +1,23 @@
-# The first image of a peti: a plain Ubuntu computer. After `peti new` the container goes its
-# own way (apt install and so on), and this file matters only for the next new peti.
-FROM docker.io/library/ubuntu:26.04
+# The base of each peti: a plain Ubuntu computer with coding agents, for amd64 and arm64. Your own
+# layer builds on it (docs/recipe.md). `peti` builds both. All that is not from the signed
+# package sources of Ubuntu has a version and a checksum: the images here, `pins`, TYTTYY_REV.
 
-ARG PETI_USER
-ARG PETI_UID
-ARG PETI_HOME
+FROM docker.io/library/rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS tyttyy
+COPY pins fetch /peti/
+RUN /peti/fetch /peti/pins zig /tmp/zig.tar.xz && mkdir /opt/zig \
+    && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && ln -s /opt/zig/zig /usr/local/bin/zig
+ARG TYTTYY_REV=a20b3f8
+RUN git clone -q https://github.com/perkelelabs/tyttyy /src && cd /src && git checkout -q "$TYTTYY_REV" \
+    && cargo build --release --locked && install -s target/release/tyttyy /tyttyy
 
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+# The day of the build: packages are those of that day, and a second build on it is quick.
+ARG PETI_DAY
 ENV DEBIAN_FRONTEND=noninteractive
 RUN (yes | unminimize || true) >/dev/null 2>&1; \
-    apt-get update && apt-get install -y \
+    echo "packages of $PETI_DAY" \
+    && apt-get update && apt-get upgrade -y && apt-get install -y \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo locales tzdata \
       zsh bash-completion man-db less vim nano tmux file procps psmisc lsof strace \
       ca-certificates curl wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
@@ -17,32 +26,50 @@ RUN (yes | unminimize || true) >/dev/null 2>&1; \
       python3 python3-venv python3-pip pipx nodejs npm golang-go rustup sqlite3 \
       iproute2 iputils-ping dnsutils netcat-openbsd \
       ffmpeg imagemagick poppler-utils podman \
-    && apt-get clean
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN sed -i 's/^# *\(en_US.UTF-8\|fi_FI.UTF-8\)/\1/' /etc/locale.gen && locale-gen
 ENV LANG=en_US.UTF-8
 
+# The agents. They do not update themselves: a rebuild does (update-pins).
+COPY pins fetch /usr/local/lib/peti/
+RUN cd /usr/local/lib/peti && ./fetch pins claude /usr/local/bin/claude && chmod 755 /usr/local/bin/claude \
+    && ./fetch pins codex /tmp/codex.tar.gz && mkdir /usr/local/lib/codex \
+    && tar -xzf /tmp/codex.tar.gz -C /usr/local/lib/codex --no-same-owner && rm /tmp/codex.tar.gz \
+    && ln -s ../lib/codex/bin/codex /usr/local/bin/codex
+COPY --from=tyttyy /tyttyy /usr/local/bin/tyttyy
+# `peti rebuild` runs these lines in a new peti before it trusts it. Add your own.
+RUN printf '%s\n' 'claude --version' 'codex --version' 'tyttyy --version' 'git --version' \
+      'node --version' 'python3 --version' > /usr/local/lib/peti/checks
+
 # The same user, uid and home path as on the substrate: paths in agent histories and in
 # mounts of sibling containers stay valid.
+ARG PETI_USER
+ARG PETI_UID
+ARG PETI_HOME
 RUN userdel -r ubuntu 2>/dev/null || true; \
     useradd --no-create-home --home-dir "$PETI_HOME" --uid "$PETI_UID" --shell /usr/bin/zsh \
       --groups sudo "$PETI_USER" \
     && echo "$PETI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/peti \
     && chmod 440 /etc/sudoers.d/peti
 
-# The systemd of the user does not read units from the home: the home can be that of a computer
-# in use, and its services must not run a second time here. Own services of a peti go to
-# /etc/systemd/user.
-RUN mkdir -p /etc/systemd/system/user@.service.d \
-    && printf '[Service]\nEnvironment=SYSTEMD_UNIT_PATH=/etc/systemd/user:/run/systemd/user:/usr/lib/systemd/user\n' \
-      > /etc/systemd/system/user@.service.d/peti.conf \
+COPY root/ /
+# For logins, services and `podman exec`. The state of tyttyy is not in the home: two petis, or a
+# peti and its host, can share one home, and each has its own sessions.
+RUN sed -i "s/@USER@/$PETI_USER/" /etc/systemd/system/peti-home.service /etc/tmpfiles.d/peti.conf \
+    && printf '%s\n' "PATH=$PETI_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+      LANG=en_US.UTF-8 CONTAINER_HOST=unix:///run/peti-podman/podman.sock \
+      TYTTYY_STATE_DIR=/var/lib/peti/tyttyy DISABLE_AUTOUPDATER=1 > /etc/environment \
+    && systemctl enable peti-home.service \
+    && systemctl --global enable tyttyy-listen.service pytty.service \
     && systemctl --global mask podman.socket podman-restart.service podman-auto-update.timer
+ENV DISABLE_AUTOUPDATER=1
 
-# Units that need a real machine.
+# Units that need a real machine, or rights that a container does not have (man-db).
 RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
       systemd-udevd-control.socket systemd-modules-load.service sys-kernel-debug.mount \
       sys-kernel-tracing.mount systemd-resolved.service systemd-networkd.service \
-      systemd-networkd-wait-online.service getty.target console-getty.service \
+      systemd-networkd-wait-online.service getty.target console-getty.service man-db.timer \
     && systemctl set-default multi-user.target \
     && mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$PETI_USER"
 

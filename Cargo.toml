@@ -2,7 +2,7 @@
 name = "peti"
 version = "0.1.0"
 edition = "2024"
-description = "One big Ubuntu container that is used like a computer and can move between hosts"
+description = "One big Ubuntu container that is used like a computer, made from a recipe"
 license = "GPL-2.0-or-later"
 
 [profile.release]

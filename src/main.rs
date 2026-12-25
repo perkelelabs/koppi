@@ -1,19 +1,34 @@
-//! `peti`: makes, reaches, saves and moves petis. A peti is one big Ubuntu container that is
-//! used like a computer (see README.md). This file runs the commands that `plan` makes.
+//! `peti`: makes, reaches and rebuilds petis. A peti is one big Ubuntu container that is used like
+//! a computer (see README.md). This file runs the commands that `plan` makes.
 
 mod plan;
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use plan::{LOCAL, Registry, User, args, container, image, on_host};
+use plan::{Build, LOCAL, Registry, Session, User, args, container, on_host};
 
-const CONTAINERFILE: &str = include_str!("../image/Containerfile");
-/// How many saves of a peti stay on its host.
-const KEEP_SAVES: usize = 7;
+macro_rules! base {
+    ($($path:literal $program:literal),* $(,)?) => {
+        &[$(($path, $program, include_bytes!(concat!("../image/", $path)).as_slice())),*]
+    };
+}
+
+/// The directory `image/`, the base of each peti.
+const BASE: &[(&str, bool, &[u8])] = base![
+    "Containerfile" false,
+    "pins" false,
+    "fetch" true,
+    "root/etc/systemd/system/peti-home.service" false,
+    "root/etc/systemd/system/user@.service.d/peti.conf" false,
+    "root/etc/systemd/user/pytty.service" false,
+    "root/etc/systemd/user/tyttyy-listen.service" false,
+    "root/etc/tmpfiles.d/peti.conf" false,
+    "root/usr/local/lib/peti/home" true,
+];
 
 const HELP: &str = "\
 peti - one big Ubuntu container that is used like a computer
@@ -25,9 +40,21 @@ Usage:
   peti run <name> -- <command>   run a command in the peti
   peti connect <name>            tyttyy serve on stdin and stdout (the transport of pytty)
   peti start|stop <name>
-  peti save <name>               save the installed system as an image (the home is not in it)
-  peti move <name> <host>        stop, save, copy, start on another host
-  peti rm <name> --yes           remove the container; its saves and the home stay
+  peti diff <name>               what the peti has and its recipe does not
+  peti rebuild <name>            build the recipe again, check the new peti, and swap when no
+                                 session works (--swap: always; --no-swap: never)
+  peti back <name>               the peti from before the last swap; again: back to the new one
+  peti rm <name> --yes           remove the container; the home stays
+
+  peti image build [--arch <amd64|arm64>] [<host>]
+                                 build the recipe for this user, on a host with podman or docker
+  peti image send <host> [--arch <arch>] [--from <host>]
+                                 copy the built image to a host, where `peti new` finds it
+  peti image export <file.tar.zst> [--arch <arch>] [--from <host>]
+                                 the files of the image as one archive, and <file>.json
+
+The recipe is the base in peti and your own layer on it: the directory (or link)
+~/.config/peti/recipe, or PETI_RECIPE. See docs/recipe.md.
 ";
 
 type Result<T> = std::result::Result<T, String>;
@@ -66,14 +93,22 @@ fn run(words: &[&str]) -> Result<()> {
             let host = host_of(name)?;
             quiet(&host, &args(&["podman", verb, &container(name)]))
         }
-        ["save", name] => {
-            let host = host_of(name)?;
-            println!("saved {}", save(name, &host)?);
+        ["diff", name] => {
+            let text = output(&host_of(name)?, &plan::diff(name))?;
+            for line in plan::readable_diff(&text) {
+                println!("{line}");
+            }
             Ok(())
         }
-        ["move", name, host] => move_to(name, host),
+        ["rebuild", name] => rebuild(name, Swap::WhenIdle),
+        ["rebuild", name, "--swap"] | ["rebuild", "--swap", name] => rebuild(name, Swap::Now),
+        ["rebuild", name, "--no-swap"] | ["rebuild", "--no-swap", name] => {
+            rebuild(name, Swap::Never)
+        }
+        ["back", name] => back(name),
+        ["image", verb @ ("build" | "send" | "export"), rest @ ..] => image(verb, rest),
         ["rm", name, "--yes"] => remove(name),
-        ["rm", _] => Err("this removes the installed system of the peti: add --yes".into()),
+        ["rm", _] => Err("this ends all programs of the peti: add --yes".into()),
         _ => Err(format!("I do not understand this\n\n{HELP}")),
     }
 }
@@ -167,27 +202,156 @@ fn new(name: &str, host: &str) -> Result<()> {
         return Err(format!("{name} exists already on {host}"));
     }
     let user = user_of(host)?;
-    let base = plan::base_image(CONTAINERFILE);
-    if quiet(host, &args(&["podman", "image", "exists", &base])).is_err() {
-        step("building the first image (a few minutes, once for each host)");
-        build(host, &base, &user)?;
+    let recipe = Recipe::read()?;
+    let arch = arch_of(host)?;
+    let own = recipe.own_layer()?;
+    let image = plan::recipe_image("recipe", arch, &recipe.hash(&user, own.as_deref()));
+    if quiet(host, &plan::has_image(&image)).is_err() {
+        step("building the image (some minutes; a host that has it does not build it again)");
+        recipe.build(host, &user, arch)?;
     }
-    create_and_start(name, host, &base, &user)?;
+    prepare_host(host)?;
+    quiet(host, &plan::create(name, &container(name), &image, &user))?;
+    let start = || {
+        quiet(host, &args(&["podman", "start", &container(name)]))?;
+        wait_for_user_session(name, host, &user)?;
+        quiet(host, &plan::enable_at_boot(name))
+    };
+    start().inspect_err(|_| {
+        let _ = quiet(host, &args(&["podman", "rm", "-f", "-v", &container(name)]));
+    })?;
     write_registry(|registry| registry.set(name, host))?;
     step(&format!("{name} runs on {host}: peti shell {name}"));
     Ok(())
 }
 
-fn build(host: &str, image: &str, user: &User) -> Result<()> {
-    let line = on_host(host, false, &plan::build(image, user));
+/// The mounts of a peti must be there before it.
+fn prepare_host(host: &str) -> Result<()> {
+    let script = "mkdir -p \"$HOME/.local/bin\" && systemctl --user enable --now podman.socket";
+    quiet(host, &args(&["sh", "-c", script]))
+}
+
+fn arch_of(host: &str) -> Result<&'static str> {
+    let name = output(host, &args(&["uname", "-m"]))?;
+    plan::arch(&name).ok_or_else(|| format!("{host}: no recipe for the CPU {name}"))
+}
+
+/// The base and the own layer of the user, as tar archives for a build.
+struct Recipe {
+    base: Vec<u8>,
+    own: Option<PathBuf>,
+}
+
+impl Recipe {
+    fn read() -> Result<Self> {
+        let set = std::env::var_os("PETI_RECIPE").filter(|dir| !dir.is_empty());
+        let own = match set {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => std::env::var_os("HOME")
+                .map(|home| Path::new(&home).join(".config/peti/recipe"))
+                .filter(|dir| dir.exists()),
+        };
+        if let Some(dir) = own
+            .as_ref()
+            .filter(|dir| !dir.join("Containerfile").is_file())
+        {
+            return Err(format!("no Containerfile in the recipe {}", dir.display()));
+        }
+        Ok(Self {
+            base: plan::tar(BASE),
+            own,
+        })
+    }
+
+    /// The archive of the own layer, the same bytes for the same files. `prepare` in it makes
+    /// what git does not have, such as the sources of private programs.
+    fn own_layer(&self) -> Result<Option<Vec<u8>>> {
+        let Some(dir) = &self.own else {
+            return Ok(None);
+        };
+        if dir.join("prepare").is_file() {
+            let status = Command::new("./prepare")
+                .current_dir(dir)
+                .stdin(Stdio::null())
+                .stdout(std::io::stderr())
+                .status();
+            if !status.is_ok_and(|status| status.success()) {
+                return Err(format!("{}/prepare failed", dir.display()));
+            }
+        }
+        let out = Command::new("tar")
+            .args([
+                "--create",
+                "--sort=name",
+                "--mtime=@0",
+                "--owner=0",
+                "--group=0",
+            ])
+            .args([
+                "--numeric-owner",
+                "--mode=go-w",
+                "--exclude=./.git",
+                "--directory",
+            ])
+            .arg(dir)
+            .arg(".")
+            .output()
+            .map_err(|err| format!("tar: {err}"))?;
+        if !out.status.success() {
+            return Err(format!("tar: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(Some(out.stdout))
+    }
+
+    fn hash(&self, user: &User, own: Option<&[u8]>) -> String {
+        let user = format!("{}\t{}\t{}", user.name, user.uid, user.home);
+        plan::hash(&[user.as_bytes(), &self.base, own.unwrap_or_default()])
+    }
+
+    fn build(&self, host: &str, user: &User, arch: &str) -> Result<Built> {
+        let own = self.own_layer()?;
+        let hash = self.hash(user, own.as_deref());
+        let base_hash = self.hash(user, None);
+        let day = output(LOCAL, &args(&["date", "-u", "+%F"]))?;
+        let base = plan::recipe_image("base", arch, &base_hash);
+        let image = plan::recipe_image("recipe", arch, &hash);
+        let plan = |hash| Build {
+            user,
+            arch,
+            hash,
+            day: &day,
+        };
+        step(&format!("building the base for {arch} on {host}"));
+        feed(
+            host,
+            &plan::build(&base, None, &plan(&base_hash)),
+            &self.base,
+        )?;
+        if let Some(own) = &own {
+            step("building your own layer");
+            feed(host, &plan::build(&image, Some(&base), &plan(&hash)), own)?;
+        } else {
+            quiet(host, &plan::tag(&base, &image))?;
+        }
+        quiet(host, &plan::tag(&image, &plan::newest_image(arch)))?;
+        Ok(Built { image, hash })
+    }
+}
+
+struct Built {
+    image: String,
+    hash: String,
+}
+
+/// Runs `line` on `host` with `input` on its stdin.
+fn feed(host: &str, line: &[String], input: &[u8]) -> Result<()> {
+    let line = on_host(host, false, line);
     let mut child = command(&line)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(std::io::stderr())
         .spawn()
         .map_err(|err| failed(&line, err))?;
-    let mut stdin = child.stdin.take().expect("piped");
-    let written = stdin.write_all(CONTAINERFILE.as_bytes());
-    drop(stdin);
+    let written = child.stdin.take().expect("piped").write_all(input);
     let status = child.wait().map_err(|err| failed(&line, err))?;
     if !status.success() {
         return Err(failed(&line, "the build failed"));
@@ -195,22 +359,195 @@ fn build(host: &str, image: &str, user: &User) -> Result<()> {
     written.map_err(|err| failed(&line, err))
 }
 
-fn create_and_start(name: &str, host: &str, image: &str, user: &User) -> Result<()> {
-    // The socket directory must be there before the mount.
-    quiet(
-        host,
-        &args(&["systemctl", "--user", "enable", "--now", "podman.socket"]),
-    )?;
-    quiet(host, &plan::create(name, image, user))?;
-    let start = || {
-        quiet(host, &args(&["podman", "start", &container(name)]))?;
-        quiet(host, &plan::prepare(name, user))?;
-        wait_for_user_session(name, host, user)?;
-        quiet(host, &plan::enable_at_boot(name))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    Now,
+    WhenIdle,
+    Never,
+}
+
+fn rebuild(name: &str, when: Swap) -> Result<()> {
+    let host = host_of(name)?;
+    let user = user_of(&host)?;
+    let arch = arch_of(&host)?;
+    let recipe = Recipe::read()?;
+    let next = plan::next_image(name);
+    let label = "--format={{index .Config.Labels \"peti.recipe\"}}\t{{.Id}}";
+    let ready = output(&host, &args(&["podman", "image", "inspect", label, &next]));
+    let running = args(&["podman", "inspect", "--format={{.Image}}", &container(name)]);
+    let running = output(&host, &running).unwrap_or_default();
+    // A swap after `rebuild --no-swap` (the timer) takes the image that is ready.
+    let hash = recipe.hash(&user, recipe.own_layer()?.as_deref());
+    let is_ready = ready.is_ok_and(|ready| {
+        ready
+            .split_once('\t')
+            .is_some_and(|(recipe, id)| recipe == hash && id != running)
+    });
+    if when == Swap::Now && is_ready {
+        step("the image of this recipe is ready already");
+    } else {
+        let built = recipe.build(&host, &user, arch)?;
+        step("checking it in a peti with an empty home and no network");
+        eprintln!(
+            "{}",
+            output(&host, &plan::check(name, &built.image, &user))?
+        );
+        quiet(&host, &plan::tag(&built.image, &next))?;
+        step(&format!("ready: recipe {}", built.hash));
+    }
+
+    let sessions = sessions(name, &host, &user);
+    let works = match &sessions {
+        Ok(sessions) => sessions.iter().any(Session::works),
+        Err(err) => {
+            step(&format!("the sessions are unknown: {err}"));
+            true
+        }
     };
-    start().inspect_err(|_| {
-        let _ = quiet(host, &args(&["podman", "rm", "-f", &container(name)]));
-    })
+    let sessions = sessions.unwrap_or_default();
+    let swap = when == Swap::Now || (when == Swap::WhenIdle && !works);
+    say_what_ends(&sessions, swap);
+    if !swap {
+        step(&format!("not swapped: peti rebuild {name} --swap"));
+        return Ok(());
+    }
+    prepare_host(&host)?;
+    step("swapping");
+    quiet(&host, &plan::swap(name, &next, &user))?;
+    step(&format!("{name} is new; the way back: peti back {name}"));
+    Ok(())
+}
+
+fn back(name: &str) -> Result<()> {
+    let host = host_of(name)?;
+    let user = user_of(&host)?;
+    // The peti may be broken: its sessions are then unknown, and the way back must still work.
+    say_what_ends(&sessions(name, &host, &user).unwrap_or_default(), true);
+    quiet(&host, &plan::back(name, &user))?;
+    step(&format!(
+        "the old {name} runs; the new one: peti back {name}"
+    ));
+    Ok(())
+}
+
+fn sessions(name: &str, host: &str, user: &User) -> Result<Vec<Session>> {
+    let text = output(
+        host,
+        &plan::exec(name, user, false, &plan::sessions_query()),
+    )?;
+    let sessions = text
+        .lines()
+        .map(|line| Session::parse(line).ok_or_else(|| format!("not understood: {line}")));
+    let sessions: Result<Vec<Session>> = sessions.collect();
+    Ok(sessions?.into_iter().filter(Session::runs).collect())
+}
+
+fn say_what_ends(sessions: &[Session], now: bool) {
+    let verb = if now { "end" } else { "would end" };
+    step(&format!("{} sessions {verb}", sessions.len()));
+    for session in sessions {
+        let works = if session.works() { "  works now" } else { "" };
+        eprintln!("    {}{works}", session.describe());
+    }
+}
+
+// --- images ---
+
+fn image(verb: &str, words: &[&str]) -> Result<()> {
+    let (mut arch, mut from, mut place) = (None, None, None);
+    let mut words = words.iter();
+    while let Some(&word) = words.next() {
+        let mut value = || words.next().copied().ok_or(format!("{word} needs a value"));
+        match word {
+            "--arch" => {
+                let name = value()?;
+                arch = Some(plan::arch(name).ok_or(format!("no recipe for the CPU {name}"))?);
+            }
+            "--from" if verb != "build" => from = Some(value()?),
+            _ if word.starts_with('-') || place.is_some() => {
+                return Err(format!("I do not understand {word}"));
+            }
+            _ => place = Some(word),
+        }
+    }
+    let on = if verb == "build" { place } else { from }.unwrap_or(LOCAL);
+    if !plan::valid_host(on) {
+        return Err(format!("not an ssh target: {on}"));
+    }
+    if verb == "build" {
+        let arch = arch.map_or_else(|| arch_of(on), Ok)?;
+        // The host of the build can be another kind of computer: the image is for this user.
+        let built = Recipe::read()?.build(on, &user_of(LOCAL)?, arch)?;
+        println!("{}", built.image);
+        return Ok(());
+    }
+    let place = place.ok_or("to where? See `peti help`")?;
+    match verb {
+        "send" => {
+            if !plan::valid_host(place) {
+                return Err(format!("not an ssh target: {place}"));
+            }
+            let arch = arch.map_or_else(|| arch_of(place), Ok)?;
+            let image = Recipe::read()?;
+            let own = image.own_layer()?;
+            let hash = image.hash(&user_of(LOCAL)?, own.as_deref());
+            let image = plan::recipe_image("recipe", arch, &hash);
+            quiet(on, &plan::has_image(&image))
+                .map_err(|_| format!("{on} has no image of this recipe: peti image build"))?;
+            let source = on_host(on, false, &plan::save(&image));
+            let mut source_child = command(&source)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|err| failed(&source, err))?;
+            let target = on_host(place, false, &plan::load());
+            let loaded = command(&target)
+                .stdin(source_child.stdout.take().expect("piped"))
+                .status()
+                .map_err(|err| failed(&target, err))?;
+            let saved = source_child.wait().map_err(|err| failed(&source, err))?;
+            if !loaded.success() || !saved.success() {
+                return Err("the copy failed".into());
+            }
+            println!("{image}");
+            Ok(())
+        }
+        _ => {
+            let arch = arch.map_or_else(|| arch_of(on), Ok)?;
+            export(on, arch, Path::new(place))
+        }
+    }
+}
+
+fn export(host: &str, arch: &str, file: &Path) -> Result<()> {
+    let image = plan::newest_image(arch);
+    let io = |err: std::io::Error| format!("{}: {err}", file.display());
+    let part = file.with_extension("part");
+    let line = on_host(host, false, &plan::export(&image));
+    let status = command(&line)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&part).map_err(io)?)
+        .status()
+        .map_err(|err| failed(&line, err))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(failed(&line, "the export failed"));
+    }
+    let labels = output(host, &plan::labels(&image))?;
+    let [recipe, user, uid, home] = labels.split('\t').collect::<Vec<_>>()[..] else {
+        return Err(format!("{image} is not an image of peti"));
+    };
+    let script = r#"set -e; sha256sum < "$1" | cut -d' ' -f1; zstd -q -dc < "$1" | wc -c"#;
+    let text = part.display().to_string();
+    let sums = output(LOCAL, &args(&["sh", "-c", script, "peti", &text]))?;
+    let (sum, size) = sums.split_once('\n').ok_or("no checksum")?;
+    let json = format!(
+        "{{\"format\":1,\"arch\":\"{arch}\",\"recipe\":\"{recipe}\",\"user\":\"{user}\",\
+         \"uid\":{uid},\"home\":\"{home}\",\"size_unpacked\":{},\"sha256\":\"{sum}\"}}\n",
+        size.trim()
+    );
+    std::fs::rename(&part, file).map_err(io)?;
+    std::fs::write(format!("{}.json", file.display()), json).map_err(io)
 }
 
 /// systemd in the peti makes the runtime directory of the user a moment after the start.
@@ -267,119 +604,12 @@ fn cached_user(host: &str) -> Result<User> {
     Ok(user)
 }
 
-fn save(name: &str, host: &str) -> Result<String> {
-    let tag = output(host, &args(&["date", "+%Y%m%d-%H%M%S"]))?;
-    let saved = image(name, &tag);
-    quiet(
-        host,
-        &args(&["podman", "commit", "--quiet", &container(name), &saved]),
-    )?;
-    quiet(
-        host,
-        &args(&["podman", "tag", &saved, &image(name, "latest")]),
-    )?;
-    let filter = format!("--filter=reference=localhost/peti-{name}");
-    let tags = output(
-        host,
-        &args(&["podman", "images", &filter, "--format={{.Tag}}"]),
-    )?;
-    let tags: Vec<String> = tags.lines().map(str::to_owned).collect();
-    for old in plan::old_saves(&tags, KEEP_SAVES) {
-        // A save that a container uses stays.
-        let _ = quiet(host, &args(&["podman", "rmi", &image(name, &old)]));
-    }
-    Ok(saved)
-}
-
-fn move_to(name: &str, target: &str) -> Result<()> {
-    let source = host_of(name)?;
-    if !plan::valid_host(target) {
-        return Err(format!("not an ssh target: {target}"));
-    }
-    if source == target {
-        return Err(format!("{name} is on {target} already"));
-    }
-    let (from, to) = (user_of(&source)?, user_of(target)?);
-    if from != to {
-        return Err(format!(
-            "the user must be the same on both hosts: {from:?} and {to:?}"
-        ));
-    }
-    if quiet(
-        target,
-        &args(&["podman", "container", "exists", &container(name)]),
-    )
-    .is_ok()
-    {
-        return Err(format!(
-            "{target} has a container {} already",
-            container(name)
-        ));
-    }
-    step("stopping: programs in the peti end, agents continue later with --resume");
-    quiet(&source, &args(&["podman", "stop", &container(name)]))?;
-    let moved = (|| {
-        step("saving");
-        let saved = save(name, &source)?;
-        step(&format!("copying {saved}"));
-        copy_image(name, &saved, &source, target)?;
-        step(&format!("starting on {target}"));
-        create_and_start(name, target, &saved, &to)?;
-        write_registry(|registry| registry.set(name, target))
-    })();
-    if let Err(err) = moved {
-        step(&format!("starting again on {source}"));
-        quiet(&source, &args(&["podman", "start", &container(name)]))?;
-        return Err(err);
-    }
-    // The old container stays as a way back, but it must not start at the next boot.
-    let old = format!("{}-old", container(name));
-    let _ = quiet(&source, &args(&["podman", "rm", "-f", &old]));
-    quiet(&source, &plan::disable_at_boot(name))?;
-    quiet(
-        &source,
-        &args(&["podman", "rename", &container(name), &old]),
-    )?;
-    step(&format!(
-        "{name} runs on {target}; the old one is {old} on {source}"
-    ));
-    Ok(())
-}
-
-/// The image goes from `source` to `target` as a directory of layers. The directory stays on
-/// both hosts, so the next move sends only the layers that are new.
-fn copy_image(name: &str, image: &str, source: &str, target: &str) -> Result<()> {
-    let (save, load) = (plan::save_layers(name, image), plan::load_layers(name));
-    let layers = plan::layers(name);
-    quiet(source, &save)?;
-    match plan::copy_layers(&layers, source, target) {
-        Some(copy) => quiet(LOCAL, &copy)?,
-        // Between two remote hosts it goes through this computer: they need no way to each
-        // other.
-        None => {
-            for (from, to) in [(source, LOCAL), (LOCAL, target)] {
-                quiet(
-                    LOCAL,
-                    &plan::copy_layers(&layers, from, to).expect("one side is local"),
-                )?;
-            }
-        }
-    }
-    quiet(target, &load)?;
-    // The name of the image is not a part of the directory.
-    quiet(
-        target,
-        &args(&["podman", "tag", &image_of_layers(name), image]),
-    )
-}
-
-fn image_of_layers(name: &str) -> String {
-    image(name, "moved")
-}
-
 fn remove(name: &str) -> Result<()> {
     let host = host_of(name)?;
-    quiet(&host, &args(&["podman", "rm", "--force", &container(name)]))?;
+    quiet(
+        &host,
+        &args(&["podman", "rm", "--force", "--volumes", &container(name)]),
+    )?;
     quiet(&host, &plan::disable_at_boot(name))?;
     write_registry(|registry| registry.remove(name))
 }

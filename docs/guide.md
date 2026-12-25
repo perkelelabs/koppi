@@ -9,7 +9,7 @@ enough.
 |---|---|---|
 | [peti](https://github.com/perkelelabs/peti) | One big Ubuntu container that you use like a computer | yes |
 | [tyttyy](https://github.com/perkelelabs/tyttyy) | Keeps terminal sessions alive in the peti when nobody looks | yes |
-| [pytty](https://github.com/perkelelabs/pytty) | The terminal app, and `pytty-web`, the same in a browser | one of them |
+| [pytty](https://github.com/perkelelabs/pytty) | The terminal app, and the same in a browser | one of them |
 | [git-home](https://github.com/perkelelabs/git-home) | A private git server with a copy of all your projects | no |
 | [agent-status](https://github.com/perkelelabs/agent-status) | A status line in Claude Code, agy and Codex | no |
 
@@ -24,7 +24,7 @@ enough.
 - **A laptop with Linux** and podman. `peti` runs on Linux only. The machines list of pytty is on
   Linux only so far too. On a Mac or on Windows, do the setup on the host itself (step 1b), and use the
   browser (step 4).
-- **A host**: any x86-64 Linux that is always on, such as a virtual machine or an old computer. 4 cores, 16 GB of
+- **A host**: any Linux (x86-64 or arm64) that is always on, such as a virtual machine or an old computer. 4 cores, 16 GB of
   memory and 100 GB of disk are a good start.
 - **[Tailscale](https://tailscale.com)** on the laptop, the phone and the host, for the browser and the
   sync. pytty alone needs only ssh.
@@ -34,8 +34,8 @@ You can also try all of this with no host: leave out the host in step 2, and the
 ## 1. The host
 
 The host needs podman, a user, and an ssh key of yours. **The user must have the same name, the same
-uid (`id -u`, often 1000) and the same home path as on the laptop**: a peti can then move between them,
-and paths in the conversations of agents stay right.
+uid (`id -u`, often 1000) and the same home path as on the laptop**: an image can then go from one to
+the other, and paths in the conversations of agents stay right.
 
 On Ubuntu or Debian:
 
@@ -65,22 +65,17 @@ git clone https://github.com/perkelelabs/peti
 git clone https://github.com/perkelelabs/tyttyy
 peti/build.sh install                      # -> ~/.local/bin/peti
 tyttyy/scripts/build.sh install-static     # -> ~/.local/bin/tyttyy
-ssh my-host mkdir -p .local/bin && scp ~/.local/bin/tyttyy my-host:.local/bin/
 
-peti new main my-host                      # the first one builds an image, some minutes
+peti new main my-host                      # builds the image there: about half an hour
 peti shell main
 ```
 
 Both builds run in containers, so you need no Rust. The first build of tyttyy also makes its build
 image, which takes a while. `~/.local/bin` must be in your `PATH`.
 
-You are now in the peti. It is an Ubuntu computer of yours: `sudo apt install` works and stays. Install
-your agents and log in to them here, for example:
-
-```sh
-curl -fsSL https://claude.ai/install.sh | bash
-claude
-```
+You are now in the peti. It is an Ubuntu computer of yours, with `claude` and `codex`. Start them once
+and log in. `sudo apt install` works, but it lasts only until the next rebuild: what you want to keep goes in
+your own layer of the recipe ([recipe.md](recipe.md)).
 
 Log in again in the peti. Do not copy the login files of the agents from the laptop: their tokens are
 renewed all the time, and two copies log each other out.
@@ -121,42 +116,30 @@ Close pytty or the laptop when you like. The programs go on, and pytty finds the
 
 ## 4. The browser and the phone
 
-Build the page on the laptop. The first build takes a quarter of an hour or more (it needs [just](https://just.systems) 1.42 or later and the `docker`
-command, which the package `podman-docker` gives):
+pytty can also run in the peti without a window. It then serves the same tabs as a web page, and your
+other pyttys show them too. The recipe has the service, and your own layer brings the program
+([recipe.md](recipe.md), "pytty and tyttyy as services"). In `~/.config/pytty/config.toml` of the peti:
 
-```sh
-git clone https://github.com/perkelelabs/pytty
-cd pytty && just web build                 # -> build/web
+```toml
+[web]
+enabled = true
+
+[cluster]
+enabled = true
 ```
 
-Tell the host who you are. The login is the one that `tailscale whois $(tailscale ip -4)` shows on
-your laptop as the name of the user:
+Bring it to your tailnet, once, in the folder of peti:
 
 ```sh
-ssh my-host 'mkdir -p ~/.config/peti && echo "PETI_OWNER=you@example.com" > ~/.config/peti/hub.env'
+ssh my-host 'sudo sh -s' < substrate/serve.sh
 ```
 
-Then, in the folder of peti:
+When your tailnet has no HTTPS yet, Tailscale prints a link to turn it on: open it, and run it again. The
+page is at `https://my-host.<your tailnet>.ts.net:9090`. On an iPhone, use Share > Add to Home Screen,
+and it opens like an app.
 
-```sh
-substrate/deploy.sh ../pytty/build/web main my-host
-```
-
-The script uses `sudo tailscale serve` on the host, so sudo must work there without a password. When
-your tailnet has no HTTPS yet, Tailscale prints a link to turn it on: open it, and run the script again.
-
-The page is at `https://my-host.<your tailnet>.ts.net`. On a computer it looks like pytty. On an iPhone,
-use Share > Add to Home Screen, and it opens like an app:
-
-- Swipe left or right to go to the next terminal.
-- `+` starts a new agent, and the box with a plus starts a new shell. The agent is `claude`; for another
-  one, add the line `PETI_AGENT=<command>` to `hub.env` and run the script again.
-- `▲ me` goes back to your previous message: good when the agent wrote a lot and you forgot the question.
-- A tap opens a link. A link to `http://127.0.0.1:<port>/`, a server that an agent started, also
-  opens: it goes through the host.
-
-**The page is a shell on your host.** Only your Tailscale login gets in, and all others get an error.
-Never put it behind Tailscale Funnel or another public address.
+**The page is a shell on your host.** Only the devices of your Tailscale user get in. Never put it
+behind Tailscale Funnel or another public address.
 
 ## 5. The same projects on both sides (optional)
 
@@ -173,7 +156,7 @@ peti-sync status                           # wait until there are no files left 
 sync/setup.sh finish my-host               # from now on both sides send
 ```
 
-- What git ignores and build folders stay out, but `.env` files are synced.
+- What git ignores, build folders and programs for one CPU stay out, but `.env` files are synced.
 - Work on one project on one side at a time. Two at once make `*.sync-conflict-*` files, and
   `peti-sync status` lists them.
 - Replaced and deleted files stay in `~/.local/state/peti-sync/versions` for 30 days.
@@ -190,11 +173,16 @@ tailnet. Its [README](https://github.com/perkelelabs/git-home) has the steps.
 
 ## 7. A status line for the agents (optional)
 
-In the peti, with Rust (`rustup default stable` once):
+Build it in your own layer of the recipe, so that it is there after a rebuild:
 
-```sh
-git clone https://github.com/perkelelabs/agent-status && agent-status/install.sh
+```dockerfile
+FROM docker.io/library/rust:1-bookworm AS status
+RUN cargo install --locked --root /out --git https://github.com/perkelelabs/agent-status --rev <commit>
+# and after your FROM ${PETI_BASE}:
+COPY --from=status /out/bin/ /usr/local/bin/
 ```
+
+Then `agent-status install` in the peti, once.
 
 It shows the project, the branch, the model and how much of the context and of your limits is used.
 
@@ -203,13 +191,13 @@ It shows the project, the branch, the model and how much of the context and of y
 ```sh
 peti list                                  # where they are, and if they run
 peti shell main                            # a shell with no pytty
-peti save main                             # after you installed something large
-peti move main other-host                  # the whole computer to another host
+peti diff main                             # what you installed and the recipe does not have
+peti rebuild main                          # a new peti from the recipe, when no session works
+peti back main                             # the one from before
 ```
 
-- **The home is on the host, not in the peti.** `peti save` and `peti move` take the installed system.
-  Make backups of the home as of any computer.
-- `peti move` ends the programs. Start the agents again with `claude --resume`.
+- **The home is on the host, not in the peti.** Make backups of the home as of any computer.
+- A swap ends the programs. Start the agents again with `claude --resume`.
 - The network is that of the host: a server on `localhost:3000` in the peti is there on the host too.
 - `podman` in the peti starts containers next to it, on the host.
 - A peti is not a wall. An agent in it can do all that your user can do on the host, so do not keep
@@ -221,9 +209,6 @@ peti move main other-host                  # the whole computer to another host
 |---|---|
 | The machine is `offline` in pytty | Run `peti connect main` in a terminal. It prints the reason, or waits when all is well (Ctrl+C) |
 | `not a usable user (root?)` | The ssh user is root. Use your own user |
-| `the user must be the same on both hosts` | The name, uid or home path differs (step 1) |
-| `tyttyy` is not found | It is not in `~/.local/bin` on the host (step 2) |
+| The new peti is bad | `peti back main` |
 | The peti is gone after a restart of the host | `sudo loginctl enable-linger $USER` on the host |
-| The page gives 403 | `PETI_OWNER` is not your Tailscale login. Correct `hub.env` and run `deploy.sh` again |
-| The page does not open at all | `peti run main -- journalctl --user -u pytty-web`, and `tailscale serve status` on the host |
-| The New Agent button opens only a shell | The agent is not installed in the peti, or `PETI_AGENT` is wrong |
+| The page does not open | `peti run main -- journalctl --user -u pytty`, and `tailscale serve status` on the host |
