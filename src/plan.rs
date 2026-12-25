@@ -593,7 +593,7 @@ cut -c3- "$dir/changed" | podman exec -i {c} sh -c 'xargs -r -d "\n" dpkg -S 2>/
   | sed 's/^[^/]*: //' > "$dir/owned"
 awk -v owned="$dir/owned" 'BEGIN {{ while ((getline path < owned) > 0) skip[path] = 1 }}
   !(substr($0, 3) in skip) {{ print "file\t" $0 }}' "$dir/changed"
-podman exec {c} sh -c 'cd "$1" 2>/dev/null && find . -mindepth 1 -maxdepth 1 ! -lname "/usr/local/bin/*"' sh "$(podman inspect \
+podman exec {c} sh -c '[ -n "$1" ] && cd "$1" && find . -mindepth 1 -maxdepth 1 ! -lname "/usr/local/bin/*"' sh "$(podman inspect \
   --format '{{{{range .Mounts}}}}{{{{if eq .Type "volume"}}}}{{{{.Destination}}}}{{{{end}}}}{{{{end}}}}' {c})" \
   | sed 's:^\./:file\tA ~/.local/bin/:' || true"#
     ))
@@ -625,6 +625,8 @@ pub fn readable_diff(text: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.strip_prefix("file\t")?.split_once(' '))
         .filter(|(_, path)| !NOISE.iter().any(|noise| below(path, noise)))
+        // Links that packages make for services of the old kind.
+        .filter(|(_, path)| !(path.starts_with("/etc/rc") && path.contains(".d/")))
         .collect();
     let parent_of = |top: &str, path: &str| path != top && below(path, top);
     let packages = text
@@ -817,7 +819,8 @@ mod tests {
     fn a_diff_names_what_a_person_did() {
         let text = "package\t+ cmatrix\nfile\tC /etc/hosts\nfile\tC /etc/ssh\n\
                     file\tA /etc/ssh/my.conf\nfile\tA /opt/tool\nfile\tA /opt/tool/bin/x\n\
-                    file\tC /etc/locale.gen\nfile\tD /etc/motd\nfile\tA /etc/hostsx";
+                    file\tC /etc/locale.gen\nfile\tD /etc/motd\nfile\tA /etc/hostsx\n\
+                    file\tA /etc/rc2.d/S01x";
         assert_eq!(
             readable_diff(text),
             args(&[
