@@ -122,7 +122,15 @@ fn command(line: &[String]) -> Command {
 }
 
 fn failed(line: &[String], what: impl std::fmt::Display) -> String {
-    let short: String = line.join(" ").chars().take(160).collect();
+    // A script is long, and its first line says enough.
+    let line = line.join(" ");
+    let short: String = line
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect();
     format!("{what}\n  in: {short}")
 }
 
@@ -331,15 +339,17 @@ impl Recipe {
             step("building your own layer");
             feed(host, &plan::build(&image, Some(&base), &plan(&hash)), own)?;
         } else {
+            step("there is no layer of your own (docs/recipe.md): the image is the base");
             quiet(host, &plan::tag(&base, &image))?;
         }
         quiet(host, &plan::tag(&image, &plan::newest_image(arch)))?;
-        Ok(Built { image, hash })
+        Ok(Built { image, base, hash })
     }
 }
 
 struct Built {
     image: String,
+    base: String,
     hash: String,
 }
 
@@ -393,6 +403,8 @@ fn rebuild(name: &str, when: Swap) -> Result<()> {
             output(&host, &plan::check(name, &built.image, &user))?
         );
         quiet(&host, &plan::tag(&built.image, &next))?;
+        let keep = [built.image, built.base, plan::newest_image(arch)];
+        let _ = quiet(&host, &plan::tidy(&keep));
         step(&format!("ready: recipe {}", built.hash));
     }
 

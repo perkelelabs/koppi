@@ -346,6 +346,20 @@ dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT; tar -x -C "$dir"
     ))
 }
 
+/// Removes the images of older recipes and builds. Those of a container stay, and so do those that
+/// wait for a swap: podman lists each name of an image that has one name in the filter.
+pub fn tidy(keep: &[String]) -> Vec<String> {
+    let keep: Vec<String> = keep.iter().map(|name| format!("-e {name}")).collect();
+    shell(format!(
+        r#"podman images --filter reference=localhost/peti/recipe --filter reference=localhost/peti/base \
+  --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^localhost/peti/(recipe|base):' | grep -vxF {} | while read -r name; do
+  podman untag "$name" "$name"
+done
+podman image prune --force --filter label=peti.recipe"#,
+        keep.join(" ")
+    ))
+}
+
 /// Recipe, user, uid and home of an image.
 pub fn labels(image: &str) -> Vec<String> {
     let label = |name| format!("{{{{index .Config.Labels \"peti.{name}\"}}}}");
@@ -462,6 +476,7 @@ fn ready(user: &User) -> String {
 
 /// Runs `script` as a unit of the host, to its end also when the connection breaks: a peti that is
 /// stopped and not yet started again must not stay so. It writes nothing before the end.
+/// `KillMode`: conmon of the new container starts in this unit and must outlive it.
 fn to_the_end(script: String) -> Vec<String> {
     let mut line = args(&[
         "systemd-run",
@@ -470,6 +485,7 @@ fn to_the_end(script: String) -> Vec<String> {
         "--wait",
         "--collect",
         "--pipe",
+        "--property=KillMode=process",
     ]);
     line.extend(shell(script));
     line
@@ -768,6 +784,15 @@ mod tests {
             );
         }
         assert_eq!(Session::parse("1\trunning"), None);
+    }
+
+    #[test]
+    fn old_images_go_and_all_others_stay() {
+        let script = tidy(&args(&["localhost/peti/recipe:amd64-1"]))
+            .pop()
+            .unwrap();
+        assert!(script.contains("grep -vxF -e localhost/peti/recipe:amd64-1 |"));
+        assert!(script.contains("prune --force --filter label=peti.recipe"));
     }
 
     #[test]
