@@ -16,6 +16,7 @@ write_files:
   - path: /etc/sysctl.d/60-peti-sync.conf
     content: |
       fs.inotify.max_user_watches = 524288
+      fs.inotify.max_user_instances = 1024
 runcmd:
   - sysctl -p /etc/sysctl.d/60-peti-sync.conf
   - systemctl enable --now qemu-guest-agent
