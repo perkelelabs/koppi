@@ -78,7 +78,7 @@ pub fn run(command: &mut Command, trail: UnixStream) -> Result<i32, String> {
     let watch = std::thread::spawn(move || {
         let done = listener(&mut mine).and_then(|listener| hold(&listener, trail));
         // Without the log there is no box.
-        eprintln!("peti: the box ends: {}", done.err().unwrap_or_default());
+        eprintln!("koppi: the box ends: {}", done.err().unwrap_or_default());
         std::process::exit(1)
     });
     // SAFETY: only system calls between fork and exec.

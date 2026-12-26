@@ -1,10 +1,10 @@
 # A box: an agent that sees only its own project
 
-A peti is not a wall: a program in it can read all projects and use all logins. `peti box` runs one command, such as an
+A koppi is not a wall: a program in it can read all projects and use all logins. `koppi box` runs one command, such as an
 agent, in a small container of its own. It starts with everything closed, like a chat on a phone, in about a second.
 
 ```sh
-cd ~/dev/shop && peti box -- claude
+cd ~/dev/shop && koppi box -- claude
 ```
 
 | In the box | |
@@ -12,7 +12,7 @@ cd ~/dev/shop && peti box -- claude
 | The user | `agent`, with `sudo` without a password. What it installs is gone at the end |
 | `/w` | the project of the directory, to read and write |
 | `/p` | other projects that it may see (`~/dev` leads there too) |
-| `/home/agent` | an own home for each project, which stays (`~/.local/state/peti/box`) |
+| `/home/agent` | an own home for each project, which stays (`~/.local/state/koppi/box`) |
 | The rules and skills of the agents | to read |
 | The model, through `tokenhub run` | yes |
 | `git` with the GitHub repository of the project | yes, without a login in the box |
@@ -20,7 +20,7 @@ cd ~/dev/shop && peti box -- claude
 
 ## The rights of a directory
 
-`~/dev/agents/peti/rights` says what each directory below `~/dev` gets. A section is for all below it too.
+`~/dev/agents/koppi/rights` says what each directory below `~/dev` gets. A section is for all below it too.
 
 ```toml
 [shop]
@@ -36,7 +36,7 @@ give = ["name"]                        # own kinds, see below
 A box can only read this file, also in a box for `~/dev/agents`. `see` and `change` work from the next start, all others
 at once. A mistake in the file is an error, and the box does not start.
 
-`~/dev/agents/peti/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
+`~/dev/agents/koppi/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
 reads it.
 
 ## A question
@@ -46,15 +46,15 @@ What the file does not have, the box can ask for. The command waits for the answ
 ```sh
 pass shop/other                      # in the box
 tokenhub lease google/me --print-token
-peti ask net example.org
-peti ask repo me/other
+koppi ask net example.org
+koppi ask repo me/other
 ```
 
 ```sh
-peti asks                # outside: the questions that wait
-peti allow 1             # this time. For net and repo it is always written to the rights
-peti allow 1 --always    # and write it to the rights
-peti deny 1
+koppi asks                # outside: the questions that wait
+koppi allow 1             # this time. For net and repo it is always written to the rights
+koppi allow 1 --always    # and write it to the rights
+koppi deny 1
 ```
 
 ## Logins
@@ -67,13 +67,13 @@ A key of `pass` or another token does go into the box when the rights name it.
 
 ## The log
 
-All that a box does is in `~/.local/state/peti/log/<project>/<start>-<box>.jsonl`, one JSON line for each event. It is written
+All that a box does is in `~/.local/state/koppi/log/<project>/<start>-<box>.jsonl`, one JSON line for each event. It is written
 outside, so the box cannot change it.
 
 ```sh
-peti log [<project>] [--follow]
-peti boxes
-peti kill <box>|all
+koppi log [<project>] [--follow]
+koppi boxes
+koppi kill <box>|all
 ```
 
 | Event | |
@@ -87,7 +87,7 @@ peti kill <box>|all
 The first process of the box holds each program until the log has it. `sudo` cannot kill or debug that process, and the
 box ends with it. A box also ends when its log cannot be written.
 
-`~/dev/agents/peti/stops` has the limits. A box that goes over one is killed at once, before the program starts:
+`~/dev/agents/koppi/stops` has the limits. A box that goes over one is killed at once, before the program starts:
 
 ```toml
 refused = 100       # closed addresses and repositories in a minute
@@ -108,5 +108,5 @@ that the rest is closed.
 - The log has the command lines, with any secret in them. Only the user can read it, and nothing deletes it.
 - The log does not have the files that a program reads. Changes are in git and in the versions of `tandem`.
 - Only Claude gets its login. Codex and agy do not work in a box yet.
-- There is no podman in a box: that of a peti is the one of the host.
+- There is no podman in a box: that of a koppi is the one of the host.
 - A linked git worktree has its repository elsewhere, so git does not work there.

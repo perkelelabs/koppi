@@ -1,4 +1,4 @@
-//! `peti`: makes, reaches and rebuilds petis. A peti is one big Ubuntu container that is used like
+//! `koppi`: makes, reaches and rebuilds koppis. A koppi is one big Ubuntu container that is used like
 //! a computer (see README.md). This file runs the commands that `plan` makes.
 
 mod audit;
@@ -24,7 +24,7 @@ macro_rules! base {
     };
 }
 
-/// The directory `image/`, the base of each peti.
+/// The directory `image/`, the base of each koppi.
 const BASE: &[(&str, bool, &[u8])] = base![
     "Containerfile" false,
     "pins" false,
@@ -39,44 +39,44 @@ const BASE: &[(&str, bool, &[u8])] = base![
 ];
 
 const HELP: &str = "\
-peti - one big Ubuntu container that is used like a computer
+koppi - one big Ubuntu container that is used like a computer
 
 Usage:
-  peti new <name> [<host>]       make a peti (host: an ssh target; default: this computer)
-  peti list                      the petis, their hosts and states
-  peti shell <name>              a login shell in the peti
-  peti run <name> -- <command>   run a command in the peti
-  peti connect <name>            tyttyy serve on stdin and stdout (the transport of pytty)
-  peti start|stop <name>
-  peti diff <name>               what the peti has and its recipe does not
-  peti rebuild <name>            build the recipe again, check the new peti, and swap when no
+  koppi new <name> [<host>]       make a koppi (host: an ssh target; default: this computer)
+  koppi list                      the koppis, their hosts and states
+  koppi shell <name>              a login shell in the koppi
+  koppi run <name> -- <command>   run a command in the koppi
+  koppi connect <name>            tyttyy serve on stdin and stdout (the transport of pytty)
+  koppi start|stop <name>
+  koppi diff <name>               what the koppi has and its recipe does not
+  koppi rebuild <name>            build the recipe again, check the new koppi, and swap when no
                                  session works (--swap: always; --no-swap: never)
-  peti back <name>               the peti from before the last swap; again: back to the new one
-  peti rm <name> --yes           remove the container; the home stays
+  koppi back <name>               the koppi from before the last swap; again: back to the new one
+  koppi rm <name> --yes           remove the container; the home stays
 
-  peti image build [--arch <amd64|arm64>] [<host>]
+  koppi image build [--arch <amd64|arm64>] [<host>]
                                  build the recipe for this user, on a host with podman or docker
-  peti image send <host> [--arch <arch>] [--from <host>]
-                                 copy the built image to a host, where `peti new` finds it
-  peti image export <file.tar.zst> [--arch <arch>] [--from <host>]
+  koppi image send <host> [--arch <arch>] [--from <host>]
+                                 copy the built image to a host, where `koppi new` finds it
+  koppi image export <file.tar.zst> [--arch <arch>] [--from <host>]
                                  the files of the image as one archive, and <file>.json
 
-In a peti:
-  peti box [-- <command>]        run a command in a container that sees only this project
-  peti ask <pass|token|net|repo|...> [<which>]
+In a koppi:
+  koppi box [-- <command>]        run a command in a container that sees only this project
+  koppi ask <pass|token|net|repo|...> [<which>]
                                  in a box: ask the user for one secret or address
-  peti asks                      the questions that wait
-  peti allow|deny <number>       answer one (allow --always: write it to the rights)
-  peti boxes                     the boxes that run
-  peti kill <box>|all            end one
-  peti log [<project>] [--follow]
+  koppi asks                      the questions that wait
+  koppi allow|deny <number>       answer one (allow --always: write it to the rights)
+  koppi boxes                     the boxes that run
+  koppi kill <box>|all            end one
+  koppi log [<project>] [--follow]
                                  all that the newest box of a project did
 
 What a box gets without a question, the projects that it sees and the addresses that it reaches
-are in ~/dev/agents/peti/rights, by directory (docs/box.md). All else is closed.
+are in ~/dev/agents/koppi/rights, by directory (docs/box.md). All else is closed.
 
-The recipe is the base in peti and your own layer on it: the directory (or link)
-~/.config/peti/recipe, or PETI_RECIPE. See docs/recipe.md.
+The recipe is the base in koppi and your own layer on it: the directory (or link)
+~/.config/koppi/recipe, or KOPPI_RECIPE. See docs/recipe.md.
 ";
 
 type Result<T> = std::result::Result<T, String>;
@@ -87,7 +87,7 @@ fn main() -> ExitCode {
     match run(&words) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("peti: {err}");
+            eprintln!("koppi: {err}");
             ExitCode::FAILURE
         }
     }
@@ -100,7 +100,7 @@ fn run(words: &[&str]) -> Result<()> {
             Ok(())
         }
         ["--version"] => {
-            println!("peti {}", env!("CARGO_PKG_VERSION"));
+            println!("koppi {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         ["new", name] => new(name, LOCAL),
@@ -149,7 +149,7 @@ fn run(words: &[&str]) -> Result<()> {
         ["back", name] => back(name),
         ["image", verb @ ("build" | "send" | "export"), rest @ ..] => image(verb, rest),
         ["rm", name, "--yes"] => remove(name),
-        ["rm", _] => Err("this ends all programs of the peti: add --yes".into()),
+        ["rm", _] => Err("this ends all programs of the koppi: add --yes".into()),
         _ => Err(format!("I do not understand this\n\n{HELP}")),
     }
 }
@@ -203,7 +203,10 @@ fn registry_path() -> Result<PathBuf> {
     let state = dir("XDG_STATE_HOME").map(PathBuf::from);
     let home = || dir("HOME").map(|home| PathBuf::from(home).join(".local/state"));
     let state = state.or_else(home).ok_or("HOME is not set")?;
-    Ok(state.join("peti/petis"))
+    Ok(new_or_old(
+        state.join("koppi/koppis"),
+        state.join("peti/petis"),
+    ))
 }
 
 fn registry() -> Result<Registry> {
@@ -230,7 +233,7 @@ fn write_registry(change: impl FnOnce(&mut Registry)) -> Result<()> {
 
 fn host_of(name: &str) -> Result<String> {
     let host = registry()?.host(name).map(str::to_owned);
-    host.ok_or_else(|| format!("no peti has the name {name}: see `peti list`"))
+    host.ok_or_else(|| format!("no koppi has the name {name}: see `koppi list`"))
 }
 
 fn user_of(host: &str) -> Result<User> {
@@ -270,11 +273,20 @@ fn new(name: &str, host: &str) -> Result<()> {
         let _ = quiet(host, &args(&["podman", "rm", "-f", "-v", &container(name)]));
     })?;
     write_registry(|registry| registry.set(name, host))?;
-    step(&format!("{name} runs on {host}: peti shell {name}"));
+    step(&format!("{name} runs on {host}: koppi shell {name}"));
     Ok(())
 }
 
-/// The mounts of a peti must be there before it.
+/// The name of this program was peti until 2026-12-26.
+fn new_or_old(new: PathBuf, old: PathBuf) -> PathBuf {
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
+/// The mounts of a koppi must be there before it.
 fn prepare_host(host: &str) -> Result<()> {
     let script = "mkdir -p \"$HOME/.local/bin\" && systemctl --user enable --now podman.socket";
     quiet(host, &args(&["sh", "-c", script]))
@@ -293,11 +305,16 @@ struct Recipe {
 
 impl Recipe {
     fn read() -> Result<Self> {
-        let set = std::env::var_os("PETI_RECIPE").filter(|dir| !dir.is_empty());
+        let set = std::env::var_os("KOPPI_RECIPE")
+            .or_else(|| std::env::var_os("PETI_RECIPE"))
+            .filter(|dir| !dir.is_empty());
         let own = match set {
             Some(dir) => Some(PathBuf::from(dir)),
             None => std::env::var_os("HOME")
-                .map(|home| Path::new(&home).join(".config/peti/recipe"))
+                .map(|home| {
+                    let config = Path::new(&home).join(".config");
+                    new_or_old(config.join("koppi/recipe"), config.join("peti/recipe"))
+                })
                 .filter(|dir| dir.exists()),
         };
         if let Some(dir) = own
@@ -438,7 +455,7 @@ fn rebuild(name: &str, when: Swap) -> Result<()> {
         step("the image of this recipe is ready already");
     } else {
         let built = recipe.build(&host, &user, arch)?;
-        step("checking it in a peti with an empty home and no network");
+        step("checking it in a koppi with an empty home and no network");
         eprintln!(
             "{}",
             output(&host, &plan::check(name, &built.image, &user))?
@@ -461,24 +478,24 @@ fn rebuild(name: &str, when: Swap) -> Result<()> {
     let swap = when == Swap::Now || (when == Swap::WhenIdle && !works);
     say_what_ends(&sessions, swap);
     if !swap {
-        step(&format!("not swapped: peti rebuild {name} --swap"));
+        step(&format!("not swapped: koppi rebuild {name} --swap"));
         return Ok(());
     }
     prepare_host(&host)?;
     step("swapping");
     quiet(&host, &plan::swap(name, &next, &user))?;
-    step(&format!("{name} is new; the way back: peti back {name}"));
+    step(&format!("{name} is new; the way back: koppi back {name}"));
     Ok(())
 }
 
 fn back(name: &str) -> Result<()> {
     let host = host_of(name)?;
     let user = user_of(&host)?;
-    // The peti may be broken: its sessions are then unknown, and the way back must still work.
+    // The koppi may be broken: its sessions are then unknown, and the way back must still work.
     say_what_ends(&sessions(name, &host, &user).unwrap_or_default(), true);
     quiet(&host, &plan::back(name, &user))?;
     step(&format!(
-        "the old {name} runs; the new one: peti back {name}"
+        "the old {name} runs; the new one: koppi back {name}"
     ));
     Ok(())
 }
@@ -534,7 +551,7 @@ fn image(verb: &str, words: &[&str]) -> Result<()> {
         println!("{}", built.image);
         return Ok(());
     }
-    let place = place.ok_or("to where? See `peti help`")?;
+    let place = place.ok_or("to where? See `koppi help`")?;
     match verb {
         "send" => {
             if !plan::valid_host(place) {
@@ -546,7 +563,7 @@ fn image(verb: &str, words: &[&str]) -> Result<()> {
             let hash = image.hash(&user_of(LOCAL)?, own.as_deref());
             let image = plan::recipe_image("recipe", arch, &hash);
             quiet(on, &plan::has_image(&image))
-                .map_err(|_| format!("{on} has no {image}: peti image build"))?;
+                .map_err(|_| format!("{on} has no {image}: koppi image build"))?;
             let source = on_host(on, false, &plan::save(&image));
             let mut source_child = command(&source)
                 .stdin(Stdio::null())
@@ -588,11 +605,11 @@ fn export(host: &str, arch: &str, file: &Path) -> Result<()> {
     }
     let labels = output(host, &plan::labels(&image))?;
     let [recipe, user, uid, home] = labels.split('\t').collect::<Vec<_>>()[..] else {
-        return Err(format!("{image} is not an image of peti"));
+        return Err(format!("{image} is not an image of koppi"));
     };
     let script = r#"set -e; sha256sum < "$1" | cut -d' ' -f1; zstd -q -dc < "$1" | wc -c"#;
     let text = part.display().to_string();
-    let sums = output(LOCAL, &args(&["sh", "-c", script, "peti", &text]))?;
+    let sums = output(LOCAL, &args(&["sh", "-c", script, "koppi", &text]))?;
     let (sum, size) = sums.split_once('\n').ok_or("no checksum")?;
     let json = format!(
         "{{\"format\":1,\"arch\":\"{arch}\",\"recipe\":\"{recipe}\",\"user\":\"{user}\",\
@@ -603,7 +620,7 @@ fn export(host: &str, arch: &str, file: &Path) -> Result<()> {
     std::fs::write(format!("{}.json", file.display()), json).map_err(io)
 }
 
-/// systemd in the peti makes the runtime directory of the user a moment after the start.
+/// systemd in the koppi makes the runtime directory of the user a moment after the start.
 fn wait_for_user_session(name: &str, host: &str, user: &User) -> Result<()> {
     let ready = args(&["sh", "-c", "test -S \"$XDG_RUNTIME_DIR/systemd/private\""]);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -611,7 +628,7 @@ fn wait_for_user_session(name: &str, host: &str, user: &User) -> Result<()> {
         match quiet(host, &plan::exec(name, user, false, &ready)) {
             Ok(()) => return Ok(()),
             Err(err) if Instant::now() > deadline => {
-                return Err(format!("systemd did not start in the peti: {err}"));
+                return Err(format!("systemd did not start in the koppi: {err}"));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(300)),
         }

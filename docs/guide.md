@@ -7,21 +7,21 @@ enough.
 
 | Part | What it does | Needed |
 |---|---|---|
-| [peti](https://github.com/perkelelabs/peti) | One big Ubuntu container that you use like a computer | yes |
-| [tyttyy](https://github.com/perkelelabs/tyttyy) | Keeps terminal sessions alive in the peti when nobody looks | yes |
+| [koppi](https://github.com/perkelelabs/koppi) | One big Ubuntu container that you use like a computer | yes |
+| [tyttyy](https://github.com/perkelelabs/tyttyy) | Keeps terminal sessions alive in the koppi when nobody looks | yes |
 | [pytty](https://github.com/perkelelabs/pytty) | The terminal app, and the same in a browser | one of them |
 | [git-home](https://github.com/perkelelabs/git-home) | A private git server with a copy of all your projects | no |
 | [agent-status](https://github.com/perkelelabs/agent-status) | A status line in Claude Code, agy and Codex | no |
 
 ```
  laptop: pytty ───────── ssh ─────┐
-                                  ├──> host ──> peti "main" ──> tyttyy ──> claude, codex, zsh ...
+                                  ├──> host ──> koppi "main" ──> tyttyy ──> claude, codex, zsh ...
  phone or any browser ─ tailnet ──┘
 ```
 
 ## What you need
 
-- **A laptop with Linux** and podman. `peti` runs on Linux only. The machines list of pytty is on
+- **A laptop with Linux** and podman. `koppi` runs on Linux only. The machines list of pytty is on
   Linux only so far too. On a Mac or on Windows, do the setup on the host itself (step 1b), and use the
   browser (step 4).
 - **A host**: any Linux (x86-64 or arm64) that is always on, such as a virtual machine or an old computer. 4 cores, 16 GB of
@@ -29,7 +29,7 @@ enough.
 - **[Tailscale](https://tailscale.com)** on the laptop, the phone and the host, for the browser and the
   sync. pytty alone needs only ssh.
 
-You can also try all of this with no host: leave out the host in step 2, and the peti runs on the laptop.
+You can also try all of this with no host: leave out the host in step 2, and the koppi runs on the laptop.
 
 ## 1. The host
 
@@ -53,31 +53,31 @@ with all of this. Their first lines say what to fill in.
 
 ### 1b. Without a Linux laptop
 
-Log in to the host, and do step 2 there with no host name (`peti new main`). For step 4 the host also
+Log in to the host, and do step 2 there with no host name (`koppi new main`). For step 4 the host also
 needs ssh to itself.
 
-## 2. The peti
+## 2. The koppi
 
 On the laptop:
 
 ```sh
-git clone https://github.com/perkelelabs/peti
+git clone https://github.com/perkelelabs/koppi
 git clone https://github.com/perkelelabs/tyttyy
-peti/build.sh install                      # -> ~/.local/bin/peti
+koppi/build.sh install                      # -> ~/.local/bin/koppi
 tyttyy/scripts/build.sh install-static     # -> ~/.local/bin/tyttyy
 
-peti new main my-host                      # builds the image there: about half an hour
-peti shell main
+koppi new main my-host                      # builds the image there: about half an hour
+koppi shell main
 ```
 
 Both builds run in containers, so you need no Rust. The first build of tyttyy also makes its build
 image, which takes a while. `~/.local/bin` must be in your `PATH`.
 
-You are now in the peti. It is an Ubuntu computer of yours, with `claude` and `codex`. Start them once
+You are now in the koppi. It is an Ubuntu computer of yours, with `claude` and `codex`. Start them once
 and log in. `sudo apt install` works, but it lasts only until the next rebuild: what you want to keep goes in
 your own layer of the recipe ([recipe.md](recipe.md)).
 
-Log in again in the peti. Do not copy the login files of the agents from the laptop: their tokens are
+Log in again in the koppi. Do not copy the login files of the agents from the laptop: their tokens are
 renewed all the time, and two copies log each other out.
 
 ## 3. pytty on the laptop
@@ -94,8 +94,8 @@ Packages for arm64 and for Fedora (`rpm`) and Ubuntu 26.04 (`deb`) are there wit
 To build it yourself: `just install` in the pytty repository
 ([building](https://github.com/perkelelabs/pytty/blob/main/docs/building.md)).
 
-Then **Preferences > Machines > Add Machine**: the name is `main`, and the command is `peti connect main`.
-The sidebar shows the machine above the spaces. Click it, and each new tab starts in the peti.
+Then **Preferences > Machines > Add Machine**: the name is `main`, and the command is `koppi connect main`.
+The sidebar shows the machine above the spaces. Click it, and each new tab starts in the koppi.
 
 How to think about it: **a machine has spaces, a space has tabs.** The sidebar shows the spaces of the
 machine on screen, and the agents of the space on screen.
@@ -116,9 +116,9 @@ Close pytty or the laptop when you like. The programs go on, and pytty finds the
 
 ## 4. The browser and the phone
 
-pytty can also run in the peti without a window. It then serves the same tabs as a web page, and your
+pytty can also run in the koppi without a window. It then serves the same tabs as a web page, and your
 other pyttys show them too. The recipe has the service, and your own layer brings the program
-([recipe.md](recipe.md), "pytty and tyttyy as services"). In `~/.config/pytty/config.toml` of the peti:
+([recipe.md](recipe.md), "pytty and tyttyy as services"). In `~/.config/pytty/config.toml` of the koppi:
 
 ```toml
 [web]
@@ -128,7 +128,7 @@ enabled = true
 enabled = true
 ```
 
-Bring it to your tailnet, once, in the folder of peti:
+Bring it to your tailnet, once, in the folder of koppi:
 
 ```sh
 ssh my-host 'sudo sh -s' < substrate/serve.sh
@@ -139,17 +139,17 @@ page is at `https://my-host.<your tailnet>.ts.net`. On an iPhone, use Share > Ad
 and it opens like an app.
 
 **The page is a shell on your host.** Only the devices of your Tailscale user get in,
-and when `~/.config/tyttyy/devices` exists in the peti, only those that it lists. Never put it
+and when `~/.config/tyttyy/devices` exists in the koppi, only those that it lists. Never put it
 behind Tailscale Funnel or another public address.
 
 ## 5. The same projects on both sides (optional)
 
-Without this step, clone your projects in the peti and work there. With it, `~/dev` and the
+Without this step, clone your projects in the koppi and work there. With it, `~/dev` and the
 conversations of Claude, Codex and agy are the same on the laptop and on the host. Syncthing does the
 work, inside the tailnet.
 
 It syncs `~/dev` only, and it changes files on both sides. **Have a backup of `~/dev` first.** Both
-computers need the package `syncthing`. In the folder of peti:
+computers need the package `syncthing`. In the folder of koppi:
 
 ```sh
 sync/setup.sh start my-host                # the first sync: the laptop sends
@@ -169,7 +169,7 @@ ends here and continues the same conversation there.
 ## 6. A git server of your own (optional)
 
 git-home copies all your projects to a private Forgejo every ten minutes, also those that are not on
-GitHub. It needs **a machine of its own**, not the host of the peti: it takes the name `git` in the
+GitHub. It needs **a machine of its own**, not the host of the koppi: it takes the name `git` in the
 tailnet. Its [README](https://github.com/perkelelabs/git-home) has the steps.
 
 ## 7. A status line for the agents (optional)
@@ -183,33 +183,33 @@ RUN cargo install --locked --root /out --git https://github.com/perkelelabs/agen
 COPY --from=status /out/bin/ /usr/local/bin/
 ```
 
-Then `agent-status install` in the peti, once.
+Then `agent-status install` in the koppi, once.
 
 It shows the project, the branch, the model and how much of the context and of your limits is used.
 
 ## Every day
 
 ```sh
-peti list                                  # where they are, and if they run
-peti shell main                            # a shell with no pytty
-peti diff main                             # what you installed and the recipe does not have
-peti rebuild main                          # a new peti from the recipe, when no session works
-peti back main                             # the one from before
+koppi list                                  # where they are, and if they run
+koppi shell main                            # a shell with no pytty
+koppi diff main                             # what you installed and the recipe does not have
+koppi rebuild main                          # a new koppi from the recipe, when no session works
+koppi back main                             # the one from before
 ```
 
-- **The home is on the host, not in the peti.** Make backups of the home as of any computer.
+- **The home is on the host, not in the koppi.** Make backups of the home as of any computer.
 - A swap ends the programs. Start the agents again with `claude --resume`.
-- The network is that of the host: a server on `localhost:3000` in the peti is there on the host too.
-- `podman` in the peti starts containers next to it, on the host.
-- A peti is not a wall. An agent in it can do all that your user can do on the host, so do not keep
+- The network is that of the host: a server on `localhost:3000` in the koppi is there on the host too.
+- `podman` in the koppi starts containers next to it, on the host.
+- A koppi is not a wall. An agent in it can do all that your user can do on the host, so do not keep
   other important things there.
 
 ## When something does not work
 
 | What you see | What to do |
 |---|---|
-| The machine is `offline` in pytty | Run `peti connect main` in a terminal. It prints the reason, or waits when all is well (Ctrl+C) |
+| The machine is `offline` in pytty | Run `koppi connect main` in a terminal. It prints the reason, or waits when all is well (Ctrl+C) |
 | `not a usable user (root?)` | The ssh user is root. Use your own user |
-| The new peti is bad | `peti back main` |
-| The peti is gone after a restart of the host | `sudo loginctl enable-linger $USER` on the host |
-| The page does not open | `peti run main -- journalctl --user -u pytty`, and `tailscale serve status` on the host |
+| The new koppi is bad | `koppi back main` |
+| The koppi is gone after a restart of the host | `sudo loginctl enable-linger $USER` on the host |
+| The page does not open | `koppi run main -- journalctl --user -u pytty`, and `tailscale serve status` on the host |

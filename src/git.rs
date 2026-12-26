@@ -91,7 +91,7 @@ pub fn origin(project: &Path) -> Option<String> {
 }
 
 pub fn refuse(stream: &mut UnixStream, why: &str) {
-    let body = format!("peti box: {why}\n");
+    let body = format!("koppi box: {why}\n");
     let size = body.len();
     let head = "HTTP/1.1 403 Closed in this box\r\nConnection: close\r\nContent-Type: text/plain";
     let _ = stream.write_all(format!("{head}\r\nContent-Length: {size}\r\n\r\n{body}").as_bytes());

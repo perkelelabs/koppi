@@ -1,4 +1,4 @@
-//! What the box of each directory may have: `~/dev/agents/peti/rights`. Pure logic.
+//! What the box of each directory may have: `~/dev/agents/koppi/rights`. Pure logic.
 //!
 //! ```toml
 //! [perkelelabs]                      # and all below it

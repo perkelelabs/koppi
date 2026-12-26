@@ -233,7 +233,7 @@ fn proxy_client(mut tcp: TcpStream) -> Option<()> {
     let head = String::from_utf8_lossy(&head);
     let mut words = head.split_whitespace();
     let refused = |tcp: &mut TcpStream, why: &str| {
-        let body = format!("peti box: {why}\n");
+        let body = format!("koppi box: {why}\n");
         let size = body.len();
         let head =
             "HTTP/1.1 403 Closed in this box\r\nConnection: close\r\nContent-Type: text/plain";

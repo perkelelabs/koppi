@@ -1,5 +1,5 @@
 [package]
-name = "peti"
+name = "koppi"
 version = "0.1.0"
 edition = "2024"
 description = "One big Ubuntu container that is used like a computer, made from a recipe"

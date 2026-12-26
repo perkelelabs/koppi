@@ -1,10 +1,10 @@
-//! Pure logic: the registry of petis, and the command lines that peti runs. Nothing here
+//! Pure logic: the registry of koppis, and the command lines that koppi runs. Nothing here
 //! starts a program or touches a file.
 
-/// The host name of the machine that peti runs on.
+/// The host name of the machine that koppi runs on.
 pub const LOCAL: &str = "local";
 
-/// The user of a host, who owns the petis there and is the user inside them.
+/// The user of a host, who owns the koppis there and is the user inside them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct User {
     pub name: String,
@@ -33,7 +33,7 @@ pub fn user_query() -> Vec<String> {
     ])
 }
 
-/// Which host each peti is on. The file has one `<name>\t<host>` line for each peti.
+/// Which host each koppi is on. The file has one `<name>\t<host>` line for each koppi.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registry(Vec<(String, String)>);
 
@@ -88,7 +88,7 @@ pub fn container(name: &str) -> String {
     format!("peti-{name}")
 }
 
-/// The image that `peti rebuild` checked and that waits for its swap.
+/// The image that `koppi rebuild` checked and that waits for its swap.
 pub fn next_image(name: &str) -> String {
     format!("localhost/peti/next:{name}")
 }
@@ -192,7 +192,7 @@ pub fn on_host(host: &str, tty: bool, command: &[String]) -> Vec<String> {
     line
 }
 
-/// `podman create` of the container `container` for the peti `name` from `image`.
+/// `podman create` of the container `container` for the koppi `name` from `image`.
 pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<String> {
     let User { uid, home, .. } = user;
     let mut line = args(&["podman", "create", "--pull=never", "--systemd=always"]);
@@ -218,7 +218,7 @@ pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<Stri
         // the same path here and on the host.
         format!("--volume=/run/user/{uid}/podman:/run/peti-podman"),
         // For tailscaled of the host. Its own directory is a new one after each restart, and it
-        // may come after the peti.
+        // may come after the koppi.
         "--volume=/run:/run/peti-host:ro".to_owned(),
         // Programs come from the recipe, and those of the home can be for another CPU. This
         // directory belongs to the container and goes with it.
@@ -228,7 +228,7 @@ pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<Stri
     line
 }
 
-/// The environment of each program that peti starts inside.
+/// The environment of each program that koppi starts inside.
 fn environment(user: &User) -> Vec<String> {
     let User { name, uid, home } = user;
     [
@@ -239,7 +239,7 @@ fn environment(user: &User) -> Vec<String> {
         "LANG=en_US.UTF-8".to_owned(),
         format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
         "CONTAINER_HOST=unix:///run/peti-podman/podman.sock".to_owned(),
-        // Not in the home: two petis, or a peti and its host, can share one home, and each
+        // Not in the home: two koppis, or a koppi and its host, can share one home, and each
         // has its own sessions.
         "TYTTYY_STATE_DIR=/var/lib/peti/tyttyy".to_owned(),
         format!(
@@ -251,7 +251,7 @@ fn environment(user: &User) -> Vec<String> {
     .collect()
 }
 
-/// `podman exec` of `command` in the peti as its user.
+/// `podman exec` of `command` in the koppi as its user.
 pub fn exec(name: &str, user: &User, tty: bool, command: &[String]) -> Vec<String> {
     let mut line = args(&["podman", "exec", "--interactive"]);
     if tty {
@@ -266,7 +266,7 @@ pub fn exec(name: &str, user: &User, tty: bool, command: &[String]) -> Vec<Strin
     line
 }
 
-/// Starts the peti when its host starts. Not `podman-restart.service`: that one also starts
+/// Starts the koppi when its host starts. Not `podman-restart.service`: that one also starts
 /// each other container of the user that has a restart policy.
 pub fn enable_at_boot(name: &str) -> Vec<String> {
     let container = container(name);
@@ -276,7 +276,7 @@ units="${{XDG_CONFIG_HOME:-$HOME/.config}}/systemd/user"
 mkdir -p "$units"
 cat > "$units/{container}.service" <<END
 [Unit]
-Description=peti {name}
+Description=koppi {name}
 
 [Service]
 Type=oneshot
@@ -399,7 +399,7 @@ id=$("$engine" create {image} true); trap '"$engine" rm "$id" >/dev/null' EXIT
     ))
 }
 
-/// A session of tyttyy in a peti.
+/// A session of tyttyy in a koppi.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub id: String,
@@ -409,7 +409,7 @@ pub struct Session {
     pub title: String,
 }
 
-/// The sessions of a peti, one on each line for [`Session::parse`].
+/// The sessions of a koppi, one on each line for [`Session::parse`].
 pub fn sessions_query() -> Vec<String> {
     shell(
         r#"list=$(tyttyy list --json) && printf '%s' "$list" | jq -r '.[] | [.id,
@@ -474,7 +474,7 @@ fn ready(user: &User) -> String {
     )
 }
 
-/// Runs `script` as a unit of the host, to its end also when the connection breaks: a peti that is
+/// Runs `script` as a unit of the host, to its end also when the connection breaks: a koppi that is
 /// stopped and not yet started again must not stay so. It writes nothing before the end.
 /// `KillMode`: conmon of the new container starts in this unit and must outlive it.
 fn to_the_end(script: String) -> Vec<String> {
@@ -491,7 +491,7 @@ fn to_the_end(script: String) -> Vec<String> {
     line
 }
 
-/// Stops the peti and starts `image` in its place. The old container stays as `peti-<name>-old`,
+/// Stops the koppi and starts `image` in its place. The old container stays as `peti-<name>-old`,
 /// and comes back when the new one does not start.
 pub fn swap(name: &str, image: &str, user: &User) -> Vec<String> {
     let c = container(name);
@@ -512,13 +512,13 @@ podman rename {c}-new {c}
 error=$(podman start {c} 2>&1 >/dev/null) && ready {c} && exit 0
 podman rm -f -v {c} >/dev/null 2>&1
 podman rename {c}-old {c}; podman start {c} >/dev/null 2>&1
-echo "the new peti did not start, and the old one runs again: $error" >&2; exit 1"#,
+echo "the new koppi did not start, and the old one runs again: $error" >&2; exit 1"#,
         ready = ready(user),
         create = create.join(" "),
     ))
 }
 
-/// Changes the places of the peti and the old one.
+/// Changes the places of the koppi and the old one.
 pub fn back(name: &str, user: &User) -> Vec<String> {
     let c = container(name);
     to_the_end(format!(
@@ -531,7 +531,7 @@ change() {{
 }}
 change; ready {c} && exit 0
 change
-echo "the old peti did not start, and the new one runs again" >&2; exit 1"#,
+echo "the old koppi did not start, and the new one runs again" >&2; exit 1"#,
         ready = ready(user),
     ))
 }
@@ -553,7 +553,7 @@ pub fn check(name: &str, image: &str, user: &User) -> Vec<String> {
     let words = |line: Vec<String>| line.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
     shell(format!(
         r#"{ready}
-mkdir -p "$HOME/.cache/peti"; test_home=$(mktemp -d "$HOME/.cache/peti/test-XXXXXX") || exit 1
+mkdir -p "$HOME/.cache/koppi"; test_home=$(mktemp -d "$HOME/.cache/koppi/test-XXXXXX") || exit 1
 mkdir -p "{home}/.local/bin"
 podman container exists {c} && podman rm -f -v {c} >/dev/null
 trap 'podman rm -f -v {c} >/dev/null 2>&1; podman unshare rm -rf "{home}"' EXIT
@@ -576,7 +576,7 @@ done < "{home}/checks""#,
     ))
 }
 
-/// What the peti has beyond its image: packages by hand, and files outside of packages.
+/// What the koppi has beyond its image: packages by hand, and files outside of packages.
 pub fn diff(name: &str) -> Vec<String> {
     let c = container(name);
     shell(format!(
@@ -599,7 +599,7 @@ podman exec {c} sh -c '[ -n "$1" ] && cd "$1" && find . -mindepth 1 -maxdepth 1 
     ))
 }
 
-/// The lines of [`diff`] for a person: without what each peti writes itself, and one line for a
+/// The lines of [`diff`] for a person: without what each koppi writes itself, and one line for a
 /// directory that is new as a whole.
 pub fn readable_diff(text: &str) -> Vec<String> {
     const NOISE: [&str; 13] = [
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peti_has_the_home_at_the_same_path_and_its_own_session_directory() {
+    fn a_koppi_has_the_home_at_the_same_path_and_its_own_session_directory() {
         let create = create("main", "peti-main", "img", &user());
         assert!(create.contains(&"--volume=/home/user:/home/user".to_owned()));
         assert_eq!(create.last().unwrap(), "img");
@@ -725,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peti_starts_nothing_but_itself_on_its_host() {
+    fn a_koppi_starts_nothing_but_itself_on_its_host() {
         assert!(
             !create("main", "peti-main", "img", &user())
                 .iter()

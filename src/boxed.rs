@@ -1,4 +1,4 @@
-//! `peti box`: a command in a container of its own that sees one project, and `peti ask`,
+//! `koppi box`: a command in a container of its own that sees one project, and `koppi ask`,
 //! with which it gets one secret at a time when the user says yes outside. See docs/box.md.
 
 use std::fs;
@@ -23,19 +23,19 @@ use crate::{entry, git, net};
 type Result<T> = std::result::Result<T, String>;
 
 /// Where a box has the socket for its questions.
-pub const ASK: &str = "/run/peti/ask";
+pub const ASK: &str = "/run/koppi/ask";
 /// The settings go with the rules of the agents: they have versions and are on each computer. A box
 /// can only read them.
-const SETTINGS: &str = "dev/agents/peti";
-const RIGHTS_FILE: &str = "dev/agents/peti/rights";
-const GIVES_FILE: &str = "dev/agents/peti/gives";
-const STOPS_FILE: &str = "dev/agents/peti/stops";
+const SETTINGS: &str = "dev/agents/koppi";
+const RIGHTS_FILE: &str = "dev/agents/koppi/rights";
+const GIVES_FILE: &str = "dev/agents/koppi/gives";
+const STOPS_FILE: &str = "dev/agents/koppi/stops";
 /// The programs of a box that stand in for those outside.
-const TOOLS: &str = "/run/peti/bin";
+const TOOLS: &str = "/run/koppi/bin";
 /// Of a box, below its own directory: where the user gives it more.
 const CONTROL: &str = "control";
 /// `pass <name>` and `pass show <name>` work in a box as they do outside.
-const PASS: &str = "#!/bin/sh\n[ \"$1\" = show ] && shift\nexec peti ask pass \"$@\"\n";
+const PASS: &str = "#!/bin/sh\n[ \"$1\" = show ] && shift\nexec koppi ask pass \"$@\"\n";
 /// So does `tokenhub lease <provider> [<account>] --print-token`.
 const TOKENHUB: &str = r#"#!/bin/sh
 fail() { echo "tokenhub: a box only has: tokenhub lease <provider> [<account>] --print-token" >&2; exit 2; }
@@ -50,14 +50,14 @@ for word; do
     esac
 done
 [ -n "$which" ] && [ -n "$print" ] || fail
-exec peti ask token "$which"
+exec koppi ask token "$which"
 "#;
 /// An answer is a secret, not a file.
 const LONGEST: u64 = 1 << 20;
 /// A question that nobody answered.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
 
-/// What a box can ask for besides tokens, when ~/dev/agents/peti/gives does not say more.
+/// What a box can ask for besides tokens, when ~/dev/agents/koppi/gives does not say more.
 const GIVES: &str = "pass = pass show -- {}
 ";
 
@@ -122,14 +122,14 @@ pub fn podman(name: &str, ids: Ids, tty: bool, env: &[String], mounts: &[Mount])
         "--security-opt=label=disable",
         "--shm-size=1g",
         "--tz=local",
-        // Ctrl-P is for the program. Podman does not take an empty list from inside a peti.
+        // Ctrl-P is for the program. Podman does not take an empty list from inside a koppi.
         "--detach-keys=ctrl-^,ctrl-^,ctrl-^,ctrl-^",
         "--workdir=/w",
         "--entrypoint=",
     ]
     .map(str::to_owned)
     .to_vec();
-    // As `--userns=keep-id`, which sometimes failed in a peti: the user has the same number on both
+    // As `--userns=keep-id`, which sometimes failed in a koppi: the user has the same number on both
     // sides.
     for (what, id, size) in [("uid", ids.uid, ids.uids), ("gid", ids.gid, ids.gids)] {
         out.push(format!("--{what}map=0:1:{id}"));
@@ -234,7 +234,7 @@ pub fn lease(which: &str) -> Result<Vec<String>> {
     if provider == "github" {
         return Err(
             "a token of GitHub is for all repositories, so a box gets none. git works for \
-                    its own one, and for others: peti ask repo <owner>/<name>"
+                    its own one, and for others: koppi ask repo <owner>/<name>"
                 .into(),
         );
     }
@@ -261,9 +261,9 @@ fn home() -> Result<PathBuf> {
 }
 
 /// The questions of all boxes: only outside of them. In the home, because podman runs on the host
-/// of the peti, which has the same home and not the same /run.
+/// of the koppi, which has the same home and not the same /run.
 fn questions() -> Result<PathBuf> {
-    let dir = home()?.join(".local/state/peti/run");
+    let dir = home()?.join(".local/state/koppi/run");
     private(&dir)?;
     Ok(dir)
 }
@@ -283,7 +283,7 @@ pub fn run(words: &[&str]) -> Result<()> {
     let command = match words {
         ["--", command @ ..] if !command.is_empty() => command,
         [] => &["zsh"][..],
-        _ => return Err("peti box [-- <command>]".into()),
+        _ => return Err("koppi box [-- <command>]".into()),
     };
     let home = home()?;
     let project = std::env::current_dir().and_then(fs::canonicalize);
@@ -301,7 +301,7 @@ pub fn run(words: &[&str]) -> Result<()> {
     done
 }
 
-/// Petis can share one home and one podman, and have the same numbers of processes.
+/// Koppis can share one home and one podman, and have the same numbers of processes.
 fn own_name() -> String {
     let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let host: String = host
@@ -322,9 +322,9 @@ fn start(
 ) -> Result<()> {
     let project_text = project.to_string_lossy().into_owned();
     let name = claude_name(&project_text);
-    let state = home.join(".local/state/peti/box").join(&name);
+    let state = home.join(".local/state/koppi/box").join(&name);
     let conversations = home.join(".claude/projects").join(&name);
-    let logs = home.join(".local/state/peti/log").join(&name);
+    let logs = home.join(".local/state/koppi/log").join(&name);
     for dir in [state.as_path(), &conversations, &logs, run] {
         private(dir)?;
     }
@@ -340,7 +340,7 @@ fn start(
     let tools = run.join("bin");
     private(&tools)?;
     let failed = |err: std::io::Error| format!("{}: {err}", tools.display());
-    fs::copy(&program, tools.join("peti")).map_err(failed)?;
+    fs::copy(&program, tools.join("koppi")).map_err(failed)?;
     for (name, text) in [("pass", PASS), ("tokenhub", TOKENHUB)] {
         let file = tools.join(name);
         fs::write(&file, text)
@@ -369,7 +369,7 @@ fn start(
     fs::create_dir_all(&settings).map_err(|err| format!("{}: {err}", settings.display()))?;
     // Or an agent could give itself rights. A mount cannot be moved away.
     if project == home.join("dev/agents") {
-        mounts.push(Mount::new(&settings, "/w/peti", false));
+        mounts.push(Mount::new(&settings, "/w/koppi", false));
     }
     mounts.extend(guard_git(project, "/w")?);
     // The rules and skills of the agents have no secrets.
@@ -400,13 +400,13 @@ fn start(
             Ok(_) => return Err(format!("rights: {name} is a link")),
             Err(_) => {
                 if name != "agents" {
-                    eprintln!("peti: {name} is not on this computer");
+                    eprintln!("koppi: {name} is not on this computer");
                 }
                 continue;
             }
         }
         if name == "agents" && writes {
-            mounts.push(Mount::new(&settings, "/p/agents/peti", false));
+            mounts.push(Mount::new(&settings, "/p/agents/koppi", false));
         }
         if writes {
             mounts.extend(guard_git(&path, &to)?);
@@ -429,8 +429,8 @@ fn start(
             fs::copy(&from, login.join(".credentials.json"))
                 .map_err(|err| format!("the login: {err}"))?;
         }
-        mounts.push(Mount::new(&login, "/run/peti/login", true));
-        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/run/peti/login");
+        mounts.push(Mount::new(&login, "/run/koppi/login", true));
+        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/run/koppi/login");
     }
     // The settings of git in the home are not there.
     for (key, names) in [
@@ -480,7 +480,7 @@ fn start(
     // It would ask closed addresses all the time.
     set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     set(
-        "PETI_BOX",
+        "KOPPI_BOX",
         project
             .file_name()
             .unwrap_or_default()
@@ -490,7 +490,7 @@ fn start(
 
     // The one that answers stays outside. This process becomes podman, so that signals, the
     // terminal and the exit code are those of the command.
-    let container = format!("peti-box-{own}");
+    let container = format!("koppi-box-{own}");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let log = logs.join(format!("{}-{own}.jsonl", now.unwrap_or_default().as_secs()));
     // An error in it shows here, and not in the one that answers.
@@ -523,7 +523,7 @@ fn start(
         .env("TYTTYY_CONTROL", run.join(CONTROL))
         .args(podman(&container, ids, tty, &env, &mounts))
         .arg(image()?)
-        .args(["/run/peti/bin/peti", "box-inside"])
+        .args(["/run/koppi/bin/koppi", "box-inside"])
         .args([&ids.uid.to_string(), &ids.gid.to_string()])
         .arg(home)
         .arg(&model)
@@ -562,7 +562,7 @@ fn ids(own: &Path) -> Result<Ids> {
     Ok(ids)
 }
 
-/// That of this peti, so that a box has the same programs. Else the newest one for this computer.
+/// That of this koppi, so that a box has the same programs. Else the newest one for this computer.
 fn image() -> Result<String> {
     let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let of = |what: &[&str]| {
@@ -575,7 +575,7 @@ fn image() -> Result<String> {
         crate::plan::newest_image(crate::plan::arch(std::env::consts::ARCH).unwrap_or("amd64"));
     of(&["container", "inspect", "--format={{.Image}}", &name])
         .or_else(|| of(&["image", "inspect", "--format={{.Id}}", &newest]))
-        .ok_or_else(|| "there is no image of a peti on this computer: peti image build".into())
+        .ok_or_else(|| "there is no image of a koppi on this computer: koppi image build".into())
 }
 
 /// The settings and hooks of a repository name programs, and git runs them outside of the box too:
@@ -629,7 +629,7 @@ pub fn inside(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -
         .map_err(|err| format!("the log: {err}"))?;
     entry::prepare(START, &[uid, home])?;
     let number = |text: &str| text.parse::<u32>().map_err(|err| err.to_string());
-    let mut ports = Command::new("/run/peti/bin/peti")
+    let mut ports = Command::new("/run/koppi/bin/koppi")
         .args(["box-ports", model])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -766,7 +766,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
     listener
         .set_nonblocking(true)
         .map_err(|err| err.to_string())?;
-    let container = format!("peti-box-{own}");
+    let container = format!("koppi-box-{own}");
     let dir = questions()?;
     let name = container.clone();
     let all = Arc::new(Outside {
@@ -796,7 +796,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
     let is_open = || {
         // The same number could belong to another program later.
         fs::read_to_string(format!("/proc/{pid}/comm"))
-            .is_ok_and(|name| ["podman", "peti"].contains(&name.trim()))
+            .is_ok_and(|name| ["podman", "koppi"].contains(&name.trim()))
     };
     let mut looked = Instant::now();
     while is_open() {
@@ -1097,7 +1097,7 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
         .iter()
         .any(|rule| net::opens(rule, "github.com", 443));
     if !login && (wish.is_push || !is_open) {
-        let why = format!("{name} is closed. To ask the user: peti ask repo {name}");
+        let why = format!("{name} is closed. To ask the user: koppi ask repo {name}");
         return refused(&mut stream, &why);
     }
     let how = if wish.is_push { "push" } else { "fetch" };
@@ -1126,7 +1126,7 @@ fn reach(all: &Outside, name: &str) -> Result<TcpStream> {
             format!(":{port}")
         };
         return Err(format!(
-            "{host} is closed. To ask the user: peti ask net {host}{port}"
+            "{host} is closed. To ask the user: koppi ask net {host}{port}"
         ));
     }
     net::connect(&host, port)
@@ -1278,7 +1278,7 @@ pub fn ask(words: &[&str]) -> Result<()> {
                 while stream.read(&mut byte).map_err(failed)? == 1 && byte[0] != b'\n' {
                     number.push(byte[0] as char);
                 }
-                eprintln!("peti: waiting for the user, outside of the box: peti allow {number}");
+                eprintln!("koppi: waiting for the user, outside of the box: koppi allow {number}");
             }
             b'.' => {}
             b'y' => {
@@ -1324,9 +1324,9 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
         return Err("only the user can answer, outside of the box".into());
     }
     let dir = questions()?;
-    let number: u32 = number.parse().map_err(|_| "which number? See peti asks")?;
+    let number: u32 = number.parse().map_err(|_| "which number? See koppi asks")?;
     let text = fs::read_to_string(dir.join(format!("{number}.ask")))
-        .map_err(|_| format!("there is no question {number}: see peti asks"))?;
+        .map_err(|_| format!("there is no question {number}: see koppi asks"))?;
     if always {
         let mut lines = text.lines();
         let (name, rest) = lines
@@ -1356,7 +1356,7 @@ pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     let project =
         fs::canonicalize(&project).map_err(|err| format!("{}: {err}", project.display()))?;
     let dir = home()?
-        .join(".local/state/peti/log")
+        .join(".local/state/koppi/log")
         .join(claude_name(&project.to_string_lossy()));
     let newest = fs::read_dir(&dir)
         .ok()
@@ -1387,7 +1387,7 @@ pub fn boxes() -> Result<()> {
     let done = Command::new("podman")
         .args([
             "ps",
-            "--filter=name=^peti-box-",
+            "--filter=name=^koppi-box-",
             "--format={{.Names}}  {{.Status}}",
         ])
         .status();
@@ -1396,19 +1396,19 @@ pub fn boxes() -> Result<()> {
 
 /// Ends one box, or `all`.
 pub fn stop(name: &str) -> Result<()> {
-    let filter = if name == "all" { "peti-box-" } else { name };
-    if !filter.starts_with("peti-box-") {
-        return Err("which box? See peti boxes".into());
+    let filter = if name == "all" { "koppi-box-" } else { name };
+    if !filter.starts_with("koppi-box-") {
+        return Err("which box? See koppi boxes".into());
     }
     let out = Command::new("podman")
-        .args(["ps", "--filter=name=^peti-box-", "--format={{.Names}}"])
+        .args(["ps", "--filter=name=^koppi-box-", "--format={{.Names}}"])
         .output()
         .map_err(|err| format!("podman: {err}"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let boxes = text.lines().filter(|each| name == "all" || *each == name);
     let count = boxes.map(kill).count();
     if count == 0 && name != "all" {
-        return Err("this box does not run: see peti boxes".into());
+        return Err("this box does not run: see koppi boxes".into());
     }
     Ok(())
 }
@@ -1444,7 +1444,7 @@ mod tests {
             Mount::new(Path::new("/home/me/dev/two"), "/p/two", false),
         ];
         let args = podman(
-            "peti-box-1",
+            "koppi-box-1",
             Ids {
                 uid: 1000,
                 gid: 1000,
