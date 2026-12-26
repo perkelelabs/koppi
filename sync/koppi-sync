@@ -131,16 +131,22 @@ def whole_copy(source, target):
 
 
 def goes_on(theirs, ours):
-    """Is all of `ours` in `theirs`? Then no copy of ours has to stay: a conversation that goes on
-    has hundreds of versions of up to 60 MB. The last steps can still have been at work in ours."""
+    """Is `theirs` what `ours` became? Then no copy of ours has to stay: a conversation that goes on
+    has hundreds of versions of up to 60 MB. agy shortens old steps, and the last ones can still have
+    been at work in ours, so most rows can differ. But after a fork each step is another one: one
+    of the last steps that is the same in both says that there was none before it."""
     db = database(theirs)
     try:
         db.execute("attach ? as ours", (ours,))
-        last = db.execute("select max(idx) from ours.steps").fetchone()[0] or 0
-        return not db.execute(
-            "select 1 from (select idx, step_type from ours.steps except select idx, step_type from main.steps) "
-            "union all select 1 from (select * from ours.steps where idx <= ?1 except "
-            "select * from main.steps where idx <= ?1) limit 1", (last - 10,)).fetchone()
+        last = db.execute("select max(idx) from ours.steps").fetchone()[0]
+        if last is None:
+            return True
+        if db.execute("select 1 from (select idx, step_type from ours.steps except "
+                      "select idx, step_type from main.steps) limit 1").fetchone():
+            return False
+        return bool(db.execute(
+            "select 1 from (select * from ours.steps where idx > ?1 intersect "
+            "select * from main.steps where idx > ?1) limit 1", (last - 10,)).fetchone())
     except sqlite3.Error:  # another version of agy
         return False
     finally:
@@ -596,4 +602,5 @@ def main():
             sys.exit(__doc__)
 
 
-main()
+if __name__ == "__main__":
+    main()
