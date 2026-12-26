@@ -1,7 +1,14 @@
 //! `peti`: makes, reaches and rebuilds petis. A peti is one big Ubuntu container that is used like
 //! a computer (see README.md). This file runs the commands that `plan` makes.
 
+mod audit;
+mod boxed;
+mod entry;
+mod git;
+mod http;
+mod net;
 mod plan;
+mod rights;
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -54,6 +61,20 @@ Usage:
   peti image export <file.tar.zst> [--arch <arch>] [--from <host>]
                                  the files of the image as one archive, and <file>.json
 
+In a peti:
+  peti box [-- <command>]        run a command in a container that sees only this project
+  peti ask <pass|token|net|repo|...> [<which>]
+                                 in a box: ask the user for one secret or address
+  peti asks                      the questions that wait
+  peti allow|deny <number>       answer one (allow --always: write it to the rights)
+  peti boxes                     the boxes that run
+  peti kill <box>|all            end one
+  peti log [<project>] [--follow]
+                                 all that the newest box of a project did
+
+What a box gets without a question, the projects that it sees and the addresses that it reaches
+are in ~/dev/agents/peti/rights, by directory (docs/box.md). All else is closed.
+
 The recipe is the base in peti and your own layer on it: the directory (or link)
 ~/.config/peti/recipe, or PETI_RECIPE. See docs/recipe.md.
 ";
@@ -94,6 +115,25 @@ fn run(words: &[&str]) -> Result<()> {
             let host = host_of(name)?;
             quiet(&host, &args(&["podman", verb, &container(name)]))
         }
+        ["box", rest @ ..] => boxed::run(rest),
+        ["box-answers", pid, project, model, own, log] => {
+            boxed::answers(pid, project, model, own, log)
+        }
+        ["box-inside", uid, gid, home, model, command @ ..] if !command.is_empty() => {
+            boxed::inside(uid, gid, home, model, command).map(|code| std::process::exit(code))
+        }
+        ["log"] => boxed::log(None, false),
+        ["log", "--follow"] => boxed::log(None, true),
+        ["log", project] => boxed::log(Some(project), false),
+        ["log", project, "--follow"] => boxed::log(Some(project), true),
+        ["boxes"] => boxed::boxes(),
+        ["kill", name] => boxed::stop(name),
+        ["box-ports", model] => boxed::ports(model),
+        ["ask", rest @ ..] if !rest.is_empty() => boxed::ask(rest),
+        ["asks"] => boxed::asks(),
+        ["allow", number] => boxed::say(number, true, false),
+        ["allow", number, "--always"] => boxed::say(number, true, true),
+        ["deny", number] => boxed::say(number, false, false),
         ["diff", name] => {
             let text = output(&host_of(name)?, &plan::diff(name))?;
             for line in plan::readable_diff(&text) {

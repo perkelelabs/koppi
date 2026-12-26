@@ -64,7 +64,8 @@ transport = ["peti", "connect", "main"]
 - The peti has the network of its host: a server on `localhost:3000` is on the host too.
 - A swap ends all programs. Agents continue with their `--resume`. The old container stays as
   `peti-<name>-old`, as a way back.
-- A peti is not a wall. A program in it can do what you can do on the host.
+- A peti is not a wall. A program in it can do what you can do on the host. `peti box` runs a command, such as an
+  agent, that sees only its own project ([docs/box.md](docs/box.md)).
 
 ## Web
 

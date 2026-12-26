@@ -5,6 +5,10 @@ edition = "2024"
 description = "One big Ubuntu container that is used like a computer, made from a recipe"
 license = "GPL-2.0-or-later"
 
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+
 [profile.release]
 strip = true
 lto = "thin"
