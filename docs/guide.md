@@ -145,23 +145,23 @@ behind Tailscale Funnel or another public address.
 ## 5. The same projects on both sides (optional)
 
 Without this step, clone your projects in the koppi and work there. With it, `~/dev` and the
-conversations of Claude, Codex and agy are the same on the laptop and on the host. tandem does the
+conversations of Claude, Codex and agy are the same on the laptop and on the host. osmosis does the
 work, over the ssh connection of koppi.
 
 It syncs `~/dev` only, and it changes files on both sides. **Have a backup of `~/dev` first.** The recipe
-puts `tandem` into the koppi. On the laptop:
+puts `osmosis` into the koppi. On the laptop:
 
 ```sh
-(cd ../tandem && scripts/build.sh && scripts/install-sync.sh)   # runs from now on
+(cd ../osmosis && scripts/build.sh && scripts/install-sync.sh)   # runs from now on
 sync/setup.sh my-host                                           # the conversations of agy, and moves
-tandem status                                                   # what needs you
+osmosis status                                                   # what needs you
 ```
 
 - What git ignores and build folders stay out, but `.env` files are synced. Projects that must stay on the
-  laptop go to `~/.config/tandem/left-out`, one path below `~/dev` on each line.
+  laptop go to `~/.config/osmosis/left-out`, one path below `~/dev` on each line.
 - Work on different files or branches on both sides comes together. When both change the same file, the
-  project stops, nothing is written, and a notification says so: `tandem sync --use here` or `--use there`.
-- What a sync replaces stays for 30 days: `tandem undo <project>`.
+  project stops, nothing is written, and a notification says so: `osmosis sync --use here` or `--use there`.
+- What a sync replaces stays for 30 days: `osmosis undo <project>`.
 
 Now you can also **move an agent while you talk to it**. In Preferences > Machines > main, set
 **Move command** to `peti-sync move`. Then drag a tab from this computer onto `main` in the sidebar. The agent

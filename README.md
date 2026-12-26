@@ -79,12 +79,12 @@ Funnel.
 
 ## Copies from the laptop
 
-- [tandem](../tandem/docs/sync.md) keeps `~/dev` and the conversations of Claude, Codex and agy the same on
+- [osmosis](../osmosis/docs/sync.md) keeps `~/dev` and the conversations of Claude, Codex and agy the same on
   both sides, within seconds. Left out: builds, what git ignores (not `.env`), and old projects
-  (`~/.config/tandem/left-out`; `peti-sync add <project>` takes one in, and so does a Claude session in it).
-  `tandem status` says what needs a person.
-- `sync/setup.sh`, `sync/peti-sync`: what tandem does not know about the agents.
-  The conversations of agy are SQLite databases, so tandem never touches them: `peti-sync agy`
+  (`~/.config/osmosis/left-out`; `peti-sync add <project>` takes one in, and so does a Claude session in it).
+  `osmosis status` says what needs a person.
+- `sync/setup.sh`, `sync/peti-sync`: what osmosis does not know about the agents.
+  The conversations of agy are SQLite databases, so osmosis never touches them: `peti-sync agy`
   makes whole copies (the backup function of SQLite) when a conversation changes, takes the longer one of two when agy does
   not have it open, and merges the rows of the list of conversations. A replaced one stays in
   `~/.local/state/peti-sync/versions` only when it has something that the new one does not.

@@ -662,7 +662,7 @@ fn image() -> Result<String> {
 }
 
 /// The settings and hooks of a repository name programs, and git runs them outside of the box too:
-/// for the user, for `tandem` and for `git-home`. So the box cannot change them. A mount of `.git`
+/// for the user, for `osmosis` and for `git-home`. So the box cannot change them. A mount of `.git`
 /// itself keeps it from being replaced as a whole.
 fn guard_git(project: &Path, to: &str) -> Result<Vec<Mount>> {
     let git = project.join(".git");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Two-way sync of ~/dev and of the conversations between this computer and a substrate:
 #   sync/setup.sh <ssh-host>
-# tandem does the sync: install it on both first (~/dev/perkelelabs/tandem: scripts/install.sh there,
+# osmosis does the sync: install it on both first (~/dev/perkelelabs/osmosis: scripts/install.sh there,
 # scripts/install-sync.sh here). This adds what it does not know: the databases of agy, old projects
 # that are used again, and the move of a pytty tab. Can run again.
 set -euo pipefail

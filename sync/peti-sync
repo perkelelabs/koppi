@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What tandem does not know about the agents: tandem (~/dev/perkelelabs/tandem) keeps ~/dev and the
+"""What osmosis does not know about the agents: osmosis (~/dev/perkelelabs/osmosis) keeps ~/dev and the
 conversations the same on the computers. The same file runs on each (sync/setup.sh installs it).
 
   peti-sync agy         give and take the conversations of agy (runs when something changes)
@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 HOME = os.path.expanduser("~")
 DEV = f"{HOME}/dev"
 # Projects that nobody touched for a while, one path below ~/dev on each line. Only a computer
-# with more projects than the others can hold has this file. tandem reads it.
-OLD = f"{HOME}/.config/tandem/left-out"
+# with more projects than the others can hold has this file. osmosis reads it.
+OLD = f"{HOME}/.config/osmosis/left-out"
 VERSIONS = f"{HOME}/.local/state/peti-sync/versions"
 FOLDERS = {
     "dev": DEV,
@@ -59,7 +59,7 @@ def wake():
 
 def restart():
     """The sync that runs reads the list when it starts."""
-    subprocess.run(["systemctl", "--user", "try-restart", "tandem-sync.service"])
+    subprocess.run(["systemctl", "--user", "try-restart", "osmosis-sync.service"])
 
 
 def write(path, text):
@@ -76,7 +76,7 @@ def write(path, text):
 
 
 # The conversations of agy are SQLite databases, which break when a program copies or replaces them
-# while agy has them open. So tandem never sees them. Each computer writes whole copies of the
+# while agy has them open. So osmosis never sees them. Each computer writes whole copies of the
 # conversations that changed there to a shared directory, and takes newer ones from the others.
 AGY = f"{HOME}/.gemini/antigravity-cli"
 SHARED = FOLDERS["agy-conversations"]
@@ -102,7 +102,7 @@ def changed_at(path):
 
 
 def whole_copy(source, target):
-    """Through a file elsewhere: tandem must not see a half of it."""
+    """Through a file elsewhere: osmosis must not see a half of it."""
     new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(target)}"
     for directory in (os.path.dirname(target), os.path.dirname(new)):
         os.makedirs(directory, exist_ok=True)
@@ -406,7 +406,7 @@ def project_of(cwd):
     for n in range(1, len(parts) + 1):
         if os.path.exists(f"{DEV}/{'/'.join(parts[:n])}/.git"):
             return "/".join(parts[:n])
-    return parts[0]  # tandem has files without git by their first directory
+    return parts[0]  # osmosis has files without git by their first directory
 
 
 def move_projects(cwds):
@@ -421,12 +421,12 @@ def move_sync(source, side, panes):
         write(OLD, "".join(f"{p}\n" for p in left))
         restart()
     projects = on(source, "projects", sorted(cwds))
-    out = subprocess.run(["tandem", "sync", "--conversations", *(projects or ["."]), "--",
+    out = subprocess.run(["osmosis", "sync", "--conversations", *(projects or ["."]), "--",
                           "koppi", "run", side, "--"], capture_output=True, text=True)
     sys.stderr.write(out.stdout + out.stderr)
     if out.returncode:
         lines = out.stderr.strip().splitlines()
-        raise Stays(lines[-1].removeprefix("tandem: ") if lines else "tandem did not end well")
+        raise Stays(lines[-1].removeprefix("osmosis: ") if lines else "osmosis did not end well")
 
 
 def digest(agent, id):

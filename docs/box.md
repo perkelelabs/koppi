@@ -147,7 +147,7 @@ that the rest is closed.
   not work in a box.
 - An open address is a way out for what the box has read, and so is the model.
 - The log has the command lines, with any secret in them. Only the user can read it, and nothing deletes it.
-- The log does not have the files that a program reads. Changes are in git and in the versions of `tandem`.
+- The log does not have the files that a program reads. Changes are in git and in the versions of `osmosis`.
 - Only Claude gets its login. Codex and agy do not work in a box yet.
 - There is no podman in a box: that of a koppi is the one of the host.
 - A linked git worktree has its repository elsewhere, so git does not work there.

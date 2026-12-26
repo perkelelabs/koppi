@@ -12,7 +12,7 @@ users:
 package_update: true
 packages: [podman, uidmap, slirp4netns, passt, fuse-overlayfs, rsync, qemu-guest-agent, curl, zstd, git, python3]
 write_files:
-  # tandem watches each directory of ~/dev and of the conversations.
+  # osmosis watches each directory of ~/dev and of the conversations.
   - path: /etc/sysctl.d/60-peti-sync.conf
     content: |
       fs.inotify.max_user_watches = 524288
