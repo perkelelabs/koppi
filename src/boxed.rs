@@ -342,6 +342,18 @@ fn start(
     lock.lock().map_err(|err| format!("the lock: {err}"))?;
     let stops = stops(home)?;
     seed_claude(home, &state)?;
+    // Podman would make the places of the mounts as its own root, and the user could not delete them.
+    for dir in ["projects/-w", "sessions", "skills", "agents"] {
+        private(&state.join(".claude").join(dir))?;
+    }
+    for file in [".zshrc", ".claude/CLAUDE.md", ".claude/settings.json"] {
+        let file = state.join(file);
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .map_err(|err| format!("{}: {err}", file.display()))?;
+    }
     let socket = run.join("ask");
     let listener = UnixListener::bind(&socket).map_err(|err| format!("the socket: {err}"))?;
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
