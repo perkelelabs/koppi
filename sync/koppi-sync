@@ -81,6 +81,7 @@ def write(path, text):
 AGY = f"{HOME}/.gemini/antigravity-cli"
 SHARED = FOLDERS["agy-conversations"]
 AGY_DAYS = 14
+KEPT = 10
 
 
 def database(path, timeout=20):
@@ -154,27 +155,49 @@ def goes_on(theirs, ours):
 
 
 def take(theirs, ours):
-    """Take the conversation of the other side if it is longer. None: agy has ours open."""
+    """Take the conversation of the other side if it is longer, or if its last steps ended later.
+    None: agy has ours open."""
     if not os.path.exists(ours):
         whole_copy(theirs, ours)
         return True
-    if steps(theirs) <= steps(ours):
+    longer = steps(theirs) - steps(ours)
+    if longer < 0 or not longer and os.stat(theirs).st_mtime_ns <= changed_at(ours):
         return False
-    if not goes_on(theirs, ours):
-        whole_copy(ours, f"{VERSIONS}/agy/{os.path.basename(ours)}~{time.strftime('%Y%m%d-%H%M%S')}")
+    is_fork = not goes_on(theirs, ours)
+    if is_fork and not longer:
+        return False
     a, b = database(theirs), database(ours, timeout=0)
     try:
         b.execute("pragma locking_mode = exclusive")
         try:  # SQLite leaves the write-ahead log only when no other program has the file open
             if b.execute("pragma journal_mode = delete").fetchone()[0] != "delete":
                 return None
+            b.execute("begin exclusive")
+            b.rollback()
         except sqlite3.OperationalError:
             return None
+        if is_fork:  # only now: each try before would leave a copy
+            keep(b, os.path.basename(ours))
         a.backup(b)
         return True
     finally:
         a.close()
         b.close()
+
+
+def keep(db, name):
+    """A copy of a conversation that another one replaces. The newest few of each stay."""
+    top = f"{VERSIONS}/agy"
+    os.makedirs(top, exist_ok=True)
+    kept = sorted(file for file in os.listdir(top) if file.startswith(f"{name}~"))
+    for file in kept[:-(KEPT - 1)]:
+        os.remove(f"{top}/{file}")
+    copy = sqlite3.connect(f"{top}/{name}~{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09}")
+    try:
+        db.backup(copy)
+        copy.execute("pragma journal_mode = delete")
+    finally:
+        copy.close()
 
 
 def my_name():
