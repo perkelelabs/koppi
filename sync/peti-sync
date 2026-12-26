@@ -8,7 +8,7 @@ conversations the same on the computers. The same file runs on each (sync/setup.
   peti-sync move        end the agents of a pytty tab here and continue them on the other side, or
                         the other way (the move_command of pytty: JSON on stdin and stdout)
 """
-import base64, fcntl, glob, hashlib, json, os, re, signal, socket, sqlite3, subprocess, sys, time, urllib.parse
+import base64, fcntl, glob, hashlib, json, os, re, signal, socket, sqlite3, struct, subprocess, sys, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser("~")
@@ -101,6 +101,20 @@ def changed_at(path):
     return max(os.stat(p).st_mtime_ns for p in (path, path + "-wal") if os.path.exists(p))
 
 
+def is_open(path):
+    """Has a program this database open? Each connection holds a lock on byte 128 of the -shm file. To
+    ask for it changes nothing, and a container sees the locks of its host. After a crash the files
+    are there without a lock."""
+    try:
+        with open(path + "-shm", "rb") as file:
+            # struct flock: type, whence, start, length, process
+            question = struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 128, 1, 0)
+            answer = fcntl.fcntl(file, fcntl.F_GETLK, question)
+            return struct.unpack("hhqqi4x", answer)[0] != fcntl.F_UNLCK
+    except FileNotFoundError:
+        return False
+
+
 def whole_copy(source, target):
     """Through a file elsewhere: osmosis must not see a half of it."""
     new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(target)}"
@@ -189,8 +203,8 @@ def agy():
             if seen.get(key) == os.stat(theirs).st_mtime_ns:
                 continue
             # Open here: a later time, and closing it starts that. To look with SQLite would write
-            # files, which starts this program again. After an hour it may be left from a crash.
-            if os.path.exists(ours + "-wal") and now - changed_at(ours) / 1e9 < 3600:
+            # files, which starts this program again.
+            if is_open(ours):
                 continue
             stamp = os.stat(theirs).st_mtime_ns
             try:
