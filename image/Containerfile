@@ -6,7 +6,7 @@ FROM docker.io/library/rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e758934
 COPY pins fetch /koppi/
 RUN /koppi/fetch /koppi/pins zig /tmp/zig.tar.xz && mkdir /opt/zig \
     && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && ln -s /opt/zig/zig /usr/local/bin/zig
-ARG TYTTYY_REV=a20b3f8
+ARG TYTTYY_REV=fa67a50
 RUN git clone -q https://github.com/perkelelabs/tyttyy /src && cd /src && git checkout -q "$TYTTYY_REV" \
     && cargo build --release --locked && install -s target/release/tyttyy /tyttyy
 
