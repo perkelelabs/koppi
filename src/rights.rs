@@ -11,9 +11,12 @@
 //! repo = ["perkelelabs/site"]       # of GitHub, besides its own
 //! token = ["cloudflare/me"]         # of tokenhub
 //! net = ["github.com", "*.crates.io"]
+//! runtime = ["vm"]                  # a virtual machine, not only a container
 //! ```
 
-const KEYS: [&str; 7] = ["pass", "repo", "token", "see", "change", "net", "give"];
+const KEYS: [&str; 8] = [
+    "pass", "repo", "token", "see", "change", "net", "give", "runtime",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rights {
@@ -24,6 +27,8 @@ pub struct Rights {
     pub change: Vec<String>,
     pub give: Vec<String>,
     pub net: Vec<String>,
+    /// The last one counts: `podman` or `vm`.
+    pub runtime: Vec<String>,
 }
 
 impl Rights {
@@ -40,6 +45,9 @@ impl Rights {
                     for value in &values {
                         if key == "see" || key == "change" {
                             check_directory(value).map_err(|why| wrong(&why))?;
+                        }
+                        if key == "runtime" && !["podman", "vm"].contains(&value.as_str()) {
+                            return Err(wrong("the runtime is podman or vm"));
                         }
                     }
                     if applies {
@@ -78,7 +86,8 @@ impl Rights {
     pub fn all(&self) -> Vec<(&'static str, String)> {
         let mut own = self.clone();
         let mut out = Vec::new();
-        for key in KEYS {
+        // The runtime is no right.
+        for key in KEYS.into_iter().filter(|key| *key != "runtime") {
             let values = std::mem::take(own.list(key));
             out.extend(values.into_iter().map(|value| (key, value)));
         }
@@ -93,6 +102,7 @@ impl Rights {
             "net" => &mut self.net,
             "token" => &mut self.token,
             "repo" => &mut self.repo,
+            "runtime" => &mut self.runtime,
             _ => &mut self.give,
         }
     }
@@ -344,5 +354,15 @@ pass = ["mail"]
             add(&first, "two", "pass", "b").unwrap(),
             format!("{first}\n[two]\npass = [\"b\"]\n")
         );
+    }
+
+    #[test]
+    fn the_last_runtime_counts_and_is_no_right() {
+        let text = "[a]\nruntime = [\"vm\"]\n[a/b]\nruntime = [\"podman\"]\n";
+        let of = |directory: &str| Rights::of(text, directory).unwrap();
+        assert_eq!(of("a").runtime.last().unwrap(), "vm");
+        assert_eq!(of("a/b").runtime.last().unwrap(), "podman");
+        assert!(of("a").all().is_empty());
+        assert!(Rights::of("[a]\nruntime = [\"docker\"]", "b").is_err());
     }
 }

@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
 };
+use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -208,8 +209,38 @@ fn serve(listener: &TcpListener, client: fn(TcpStream) -> Option<()>) {
     }
 }
 
+/// The way out of the box: its socket, or port 1 of vsock in a virtual machine, where the socket
+/// is only a file.
+pub fn way_out() -> std::io::Result<UnixStream> {
+    match UnixStream::connect(super::boxed::ASK) {
+        Err(err) if Path::new("/dev/vsock").exists() => vsock().map_err(|_| err),
+        other => other,
+    }
+}
+
+/// A stream of vsock has the same calls as one of Unix.
+fn vsock() -> std::io::Result<UnixStream> {
+    // SAFETY: the descriptor is new and only here; the address is one of vsock.
+    unsafe {
+        let fd = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let stream = UnixStream::from_raw_fd(fd);
+        let mut address: libc::sockaddr_vm = std::mem::zeroed();
+        address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+        address.svm_cid = libc::VMADDR_CID_HOST;
+        address.svm_port = 1;
+        let size = size_of::<libc::sockaddr_vm>() as libc::socklen_t;
+        if libc::connect(fd, (&raw const address).cast(), size) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(stream)
+    }
+}
+
 pub fn outside(line: &str) -> Option<UnixStream> {
-    let mut stream = UnixStream::connect(Path::new(super::boxed::ASK)).ok()?;
+    let mut stream = way_out().ok()?;
     stream.write_all(format!("{line}\n").as_bytes()).ok()?;
     Some(stream)
 }

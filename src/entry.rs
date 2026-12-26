@@ -50,6 +50,10 @@ struct Reply {
     flags: u32,
 }
 
+/// Those that podman gives to a container: CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID,
+/// SETPCAP, NET_BIND_SERVICE, SYS_CHROOT and SETFCAP.
+const CAPABILITIES: [libc::c_int; 11] = [0, 1, 3, 4, 5, 6, 7, 8, 10, 18, 31];
+
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn forward(signal: libc::c_int) {
@@ -94,8 +98,10 @@ pub fn run(command: &mut Command, trail: UnixStream) -> Result<i32, String> {
             theirs.read_exact(&mut [0])?;
             libc::close(fd);
             // The rest of the box cannot get these back, also not with sudo.
-            for capability in [19 /* SYS_PTRACE */, 21 /* SYS_ADMIN */] {
-                if libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) != 0 {
+            // A virtual machine begins with all of them.
+            for capability in (0..64).filter(|each| !CAPABILITIES.contains(each)) {
+                let has = libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) == 1;
+                if has && libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }
@@ -284,6 +290,39 @@ fn text(memory: &File, at: u64) -> String {
 }
 
 /// A program of root that runs before the box is open.
+/// This is the first process of a virtual machine, not of a container.
+pub fn is_machine() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|line| line.contains("init=/init.krun"))
+        && std::process::id() == 1
+}
+
+/// The kernel of a machine is only of this box, so root could let it start programs that the log does
+/// not get, such as one for a core file. In a container podman closes these.
+pub fn close_kernel() -> Result<(), String> {
+    prepare(
+        "ip link set lo up
+        for dir in /proc/sys /proc/sysrq-trigger /proc/irq /proc/bus; do
+            [ ! -e \"$dir\" ] || { mount --bind \"$dir\" \"$dir\" && mount -o remount,bind,ro \"$dir\"; } || exit 1
+        done
+        mount -o remount,ro /sys && mount -t tmpfs -o mode=1777,nosuid,nodev tmp /tmp",
+        &[],
+    )
+}
+
+/// Ends the virtual machine with this exit code.
+pub fn stop_machine(code: i32) -> ! {
+    // SAFETY: the descriptor is open; the others are plain calls.
+    unsafe {
+        if let Ok(root) = File::open("/") {
+            // libkrun gives the code to its own process (`KRUN_EXIT_CODE_IOCTL`).
+            libc::ioctl(root.as_raw_fd(), 0x7602, code);
+        }
+        libc::sync();
+        libc::reboot(libc::RB_AUTOBOOT);
+    }
+    std::process::exit(code)
+}
+
 pub fn prepare(script: &str, args: &[&str]) -> Result<(), String> {
     let done = Command::new("sh")
         .args(["-c", script, "sh"])

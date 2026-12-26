@@ -63,6 +63,7 @@ Usage:
 
 In a koppi:
   koppi box [-- <command>]        run a command in a container that sees only this project
+                                 (box --vm: in a virtual machine)
   koppi ask <pass|token|net|repo|...> [<which>]
                                  in a box: ask the user for one secret or address
   koppi asks                      the questions that wait

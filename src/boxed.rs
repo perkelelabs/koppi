@@ -280,17 +280,25 @@ pub fn run(words: &[&str]) -> Result<()> {
     if Path::new(ASK).exists() {
         return Err("this is in a box already".into());
     }
+    let (wants, words) = match words {
+        ["--vm", rest @ ..] => (Some(true), rest),
+        ["--podman", rest @ ..] => (Some(false), rest),
+        all => (None, all),
+    };
     let command = match words {
         ["--", command @ ..] if !command.is_empty() => command,
         [] => &["zsh"][..],
-        _ => return Err("koppi box [-- <command>]".into()),
+        _ => return Err("koppi box [--vm|--podman] [-- <command>]".into()),
     };
     let home = home()?;
     let project = std::env::current_dir().and_then(fs::canonicalize);
     let project = project.map_err(|err| format!("the project: {err}"))?;
     let project_text = project.to_string_lossy().into_owned();
     check_project(&home.to_string_lossy(), &project_text)?;
-    let rights = rights_of(&home, &project_text)?;
+    let mut rights = rights_of(&home, &project_text)?;
+    if let Some(vm) = wants {
+        rights.runtime = vec![if vm { "vm" } else { "podman" }.to_owned()];
+    }
     let own = own_name();
     let run = questions()?.join(&own);
     // The remains of a box with the same number.
@@ -413,6 +421,12 @@ fn start(
         }
     }
 
+    // Never less than what the rights say: without KVM there is no box.
+    let machine = is_machine(rights).then(machine).transpose()?;
+    if let Some(machine) = &machine {
+        mounts.push(Mount::new(&machine.dir, MACHINE, false));
+    }
+
     let mut podman_command = Command::new("podman");
     let mut env: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -496,7 +510,10 @@ fn start(
     // An error in it shows here, and not in the one that answers.
     Log::new(&log, stops, Box::new(|| {}))?.event(
         "start",
-        json!({ "project": project_text, "box": own, "command": command }),
+        json!({
+            "project": project_text, "box": own, "command": command,
+            "runtime": if machine.is_some() { "vm" } else { "podman" },
+        }),
     );
     let model = model_port().unwrap_or_default().to_string();
     Command::new(&program)
@@ -522,13 +539,67 @@ fn start(
         .env("CLAUDE_CONFIG_DIR", &view)
         .env("TYTTYY_CONTROL", run.join(CONTROL))
         .args(podman(&container, ids, tty, &env, &mounts))
+        .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
         .arg(image()?)
+        .args(machine.iter().flat_map(Machine::command))
         .args(["/run/koppi/bin/koppi", "box-inside"])
         .args([&ids.uid.to_string(), &ids.gid.to_string()])
         .arg(home)
         .arg(&model)
         .args(command);
     Err(format!("podman: {}", podman_command.exec()))
+}
+
+fn is_machine(rights: &Rights) -> bool {
+    rights.runtime.last().is_some_and(|runtime| runtime == "vm")
+}
+
+/// Where the box has the files of [`Machine`].
+const MACHINE: &str = "/run/koppi/vm";
+
+/// A box in a virtual machine of its own, in the container: a hole in the kernel of the machine
+/// leads only to the container.
+struct Machine {
+    /// `koppi-vm`, its libraries and the kernel, from vm/build.sh.
+    dir: PathBuf,
+    cpus: usize,
+    /// In MiB. What the machine does not use, the host has.
+    memory: u64,
+}
+
+fn machine() -> Result<Machine> {
+    let dir = home()?.join(".local/share/koppi/vm");
+    if !dir.join("koppi-vm").exists() {
+        return Err(format!(
+            "there is no {}: run vm/build.sh of koppi",
+            dir.display()
+        ));
+    }
+    let out = Command::new("podman")
+        .args(["info", "--format", "{{.Host.CPUs}} {{.Host.MemTotal}}"])
+        .output()
+        .map_err(|err| format!("podman: {err}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut numbers = text.split_whitespace().map(str::parse::<u64>);
+    let (Some(Ok(cpus)), Some(Ok(memory))) = (numbers.next(), numbers.next()) else {
+        return Err("podman does not say how large the host is".into());
+    };
+    Ok(Machine {
+        dir,
+        cpus: cpus.clamp(1, 16) as usize,
+        memory: (memory >> 21).max(1024),
+    })
+}
+
+impl Machine {
+    fn command(&self) -> [String; 4] {
+        [
+            format!("{MACHINE}/koppi-vm"),
+            self.cpus.to_string(),
+            self.memory.to_string(),
+            ASK.to_owned(),
+        ]
+    }
 }
 
 fn ids(own: &Path) -> Result<Ids> {
@@ -621,6 +692,17 @@ fn model_port() -> Option<u16> {
 
 /// The first program in the box, as root: makes the user, starts the ports, and holds the command.
 pub fn inside(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -> Result<i32> {
+    if !entry::is_machine() {
+        return begin(uid, gid, home, model, command);
+    }
+    let code = entry::close_kernel().and_then(|()| begin(uid, gid, home, model, command));
+    entry::stop_machine(code.unwrap_or_else(|err| {
+        eprintln!("koppi: {err}");
+        125
+    }))
+}
+
+fn begin(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -> Result<i32> {
     // Before anything of the agent runs: only the first one that asks for the log gets it.
     let mut trail = net::outside("trail").ok_or("there is no log")?;
     let mut answer = [0];
@@ -1261,7 +1343,7 @@ fn new_question(dir: &Path, text: &str) -> Result<(u32, PathBuf)> {
 
 /// Inside a box: prints the secret when the user says yes.
 pub fn ask(words: &[&str]) -> Result<()> {
-    let mut stream = UnixStream::connect(ASK).map_err(|_| "this is not in a box")?;
+    let mut stream = net::way_out().map_err(|_| "this is not in a box")?;
     let failed = |err: std::io::Error| err.to_string();
     stream
         .write_all(format!("{}\n", words.join(" ")).as_bytes())

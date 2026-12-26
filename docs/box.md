@@ -31,6 +31,7 @@ see = ["perkelelabs/web-kit"]          # other projects, to read
 change = ["shop-docs"]                 # other projects, to read and write, with their repositories
 net = ["*.crates.io", "example.org:8443"]  # the web (443 and 80); "*" is all of the internet
 give = ["name"]                        # own kinds, see below
+runtime = ["vm"]                       # a virtual machine, see below. Without it: ["podman"]
 ```
 
 A box can only read this file, also in a box for `~/dev/agents`. `see` and `change` work from the next start, all others
@@ -38,6 +39,29 @@ at once. A mistake in the file is an error, and the box does not start.
 
 `~/dev/agents/koppi/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
 reads it.
+
+## A virtual machine
+
+A container has the kernel of the host, and a hole in that kernel is a way out. For code that nobody knows, a box can be a
+virtual machine with a kernel of its own: `runtime = ["vm"]` in the rights, or once `koppi box --vm -- claude` (`--podman` for the
+other way). All else is the same: `/w`, `/p`, the rights, the questions, the log and the limits.
+
+```sh
+sudo substrate/kvm.sh    # once, on the host: the user of the koppis may open /dev/kvm
+vm/build.sh              # once, in the koppi: libkrun and its kernel -> ~/.local/share/koppi/vm (amd64 only)
+```
+
+- The machine runs in the container of the box, so a hole in the machine leads only there. Without `/dev/kvm` the box does not
+  start: it never becomes a container in silence.
+- It has no network card. One port of vsock leads to the socket of the box, and nothing else goes out.
+- The files are those of the container, over virtio-fs: what a box may only read stays so. Many small files are slower than in a
+  container. `/tmp` is in memory. A Unix socket of the host does not work through it.
+- It can use up to 16 processors and half of the memory of the host, and gives back the memory that it does not use.
+- Root in the machine has no more capabilities than in a container and cannot change `/proc/sys` or `/sys`, so that the log stays
+  complete. Even without the log, the limits and logins are outside.
+
+It is [libkrun](https://github.com/containers/libkrun) 2, which podman and others use too. Compared with Firecracker it shares
+directories, needs no image of a disk and no network of the host.
 
 ## A question
 
@@ -52,10 +76,27 @@ koppi ask repo me/other
 
 ```sh
 koppi asks                # outside: the questions that wait
-koppi allow 1             # this time. For net and repo it is always written to the rights
+koppi allow 1             # a secret: this time. An address or a repository: until the box ends
 koppi allow 1 --always    # and write it to the rights
 koppi deny 1
 ```
+
+In [pytty](https://github.com/perkelelabs/pytty) the questions are cards in the conversation of the agent, in the browser and on
+the phone, and its bar shows and gives rights.
+
+### For another program
+
+The command that `koppi box` runs outside has `TYTTYY_CONTROL=<path>` in its environment, the Unix socket of this one box. It takes
+one line of JSON and gives one back. `tyttyy` 1.7 carries the lines from another machine.
+
+| `do` | Has | Answer |
+|---|---|---|
+| `state` | `known`, the `is` of the last answer; `wait`, up to 20000 ms for another one | `is`, `project`, `repo`, `questions` (`number`, `kind`, `what`), `rights` (`right`, `what`, `always`), `wrong` (a mistake in the file) |
+| `answer` | `number`, `yes`, `always` | `done` |
+| `give` | `right`, `what`, `always`. `see` and `change` only with `always` | `done` |
+| `kill` | | `done` |
+
+A mistake is `{"error": "..."}`. The box itself cannot reach this socket.
 
 ## Logins
 
