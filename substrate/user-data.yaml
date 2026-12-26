@@ -10,9 +10,9 @@ users:
     ssh_authorized_keys:
       - ssh-ed25519 YOUR-PUBLIC-KEY
 package_update: true
-packages: [podman, uidmap, slirp4netns, passt, fuse-overlayfs, rsync, qemu-guest-agent, curl, zstd, git, python3, syncthing]
+packages: [podman, uidmap, slirp4netns, passt, fuse-overlayfs, rsync, qemu-guest-agent, curl, zstd, git, python3]
 write_files:
-  # Syncthing watches each directory of ~/dev and of the conversations.
+  # tandem watches each directory of ~/dev and of the conversations.
   - path: /etc/sysctl.d/60-peti-sync.conf
     content: |
       fs.inotify.max_user_watches = 524288

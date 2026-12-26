@@ -79,18 +79,17 @@ Funnel.
 
 ## Copies from the laptop
 
-- `sync/setup.sh`, `sync/peti-sync`: two-way sync of `~/dev` and of the conversations of Claude,
-  Codex and agy, with Syncthing over the tailnet. Left out: builds, what git ignores (not `.env`),
-  programs for one CPU, since the computers can differ, and
-  old projects (`~/.config/peti-sync/old`; `peti-sync add <project>` takes one in, and so does
-  a Claude session in it). Replaced and deleted files stay in `~/.local/state/peti-sync/versions`
-  for 30 days. Work on one project on one computer at a time: two at once make
-  `*.sync-conflict-*` copies, which `peti-sync status` lists.
-  The conversations of agy are SQLite databases, so Syncthing never touches them: `peti-sync agy`
+- [tandem](../tandem/docs/sync.md) keeps `~/dev` and the conversations of Claude, Codex and agy the same on
+  both sides, within seconds. Left out: builds, what git ignores (not `.env`), and old projects
+  (`~/.config/tandem/left-out`; `peti-sync add <project>` takes one in, and so does a Claude session in it).
+  `tandem status` says what needs a person.
+- `sync/setup.sh`, `sync/peti-sync`: what tandem does not know about the agents.
+  The conversations of agy are SQLite databases, so tandem never touches them: `peti-sync agy`
   makes whole copies (the backup function of SQLite) when a conversation changes, takes the longer one of two when agy does
-  not have it open, and merges the rows of the list of conversations.
-  `peti-sync move` moves the agents of a pytty tab: it ends them on one side, waits until the other
-  side has the project and the conversation, and says which command continues them there. pytty runs it
+  not have it open, and merges the rows of the list of conversations. A replaced one stays in
+  `~/.local/state/peti-sync/versions` only when it has something that the new one does not.
+  `peti-sync move` moves the agents of a pytty tab: it ends them on one side, syncs the project
+  and the conversation, and says which command continues them there. pytty runs it
   (`move_command = ["peti-sync", "move"]` in `[[hosts]]`) when a tab is dropped on a machine. All that
   can fail comes before the agents end, and after a late failure they continue where they were.
 - `sync/push.sh`: git projects, one way, without what git ignores.

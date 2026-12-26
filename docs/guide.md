@@ -145,22 +145,23 @@ behind Tailscale Funnel or another public address.
 ## 5. The same projects on both sides (optional)
 
 Without this step, clone your projects in the koppi and work there. With it, `~/dev` and the
-conversations of Claude, Codex and agy are the same on the laptop and on the host. Syncthing does the
-work, inside the tailnet.
+conversations of Claude, Codex and agy are the same on the laptop and on the host. tandem does the
+work, over the ssh connection of koppi.
 
-It syncs `~/dev` only, and it changes files on both sides. **Have a backup of `~/dev` first.** Both
-computers need the package `syncthing`. In the folder of koppi:
+It syncs `~/dev` only, and it changes files on both sides. **Have a backup of `~/dev` first.** The recipe
+puts `tandem` into the koppi. On the laptop:
 
 ```sh
-sync/setup.sh start my-host                # the first sync: the laptop sends
-peti-sync status                           # wait until there are no files left to get
-sync/setup.sh finish my-host               # from now on both sides send
+(cd ../tandem && scripts/build.sh && scripts/install-sync.sh)   # runs from now on
+sync/setup.sh my-host                                           # the conversations of agy, and moves
+tandem status                                                   # what needs you
 ```
 
-- What git ignores, build folders and programs for one CPU stay out, but `.env` files are synced.
-- Work on one project on one side at a time. Two at once make `*.sync-conflict-*` files, and
-  `peti-sync status` lists them.
-- Replaced and deleted files stay in `~/.local/state/peti-sync/versions` for 30 days.
+- What git ignores and build folders stay out, but `.env` files are synced. Projects that must stay on the
+  laptop go to `~/.config/tandem/left-out`, one path below `~/dev` on each line.
+- Work on different files or branches on both sides comes together. When both change the same file, the
+  project stops, nothing is written, and a notification says so: `tandem sync --use here` or `--use there`.
+- What a sync replaces stays for 30 days: `tandem undo <project>`.
 
 Now you can also **move an agent while you talk to it**. In Preferences > Machines > main, set
 **Move command** to `peti-sync move`. Then drag a tab from this computer onto `main` in the sidebar. The agent

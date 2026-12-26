@@ -1,8 +1,8 @@
 [Unit]
-Description=List what the sync of ~/dev leaves out
+Description=Give and take the conversations of agy, and sync the old projects that are used again
 
 [Service]
 Type=oneshot
 Nice=10
 ExecStart=-%h/.local/bin/peti-sync agy
-ExecStart=%h/.local/bin/peti-sync ignores
+ExecStart=%h/.local/bin/peti-sync wake
