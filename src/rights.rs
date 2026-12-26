@@ -15,7 +15,7 @@
 
 const KEYS: [&str; 7] = ["pass", "repo", "token", "see", "change", "net", "give"];
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rights {
     pub pass: Vec<String>,
     pub token: Vec<String>,
@@ -49,6 +49,40 @@ impl Rights {
             }
         }
         Ok(rights)
+    }
+
+    /// These and `more`.
+    pub fn and(mut self, more: &Self) -> Self {
+        let mut more = more.clone();
+        for key in KEYS {
+            let new = std::mem::take(more.list(key));
+            self.list(key).extend(new);
+        }
+        self
+    }
+
+    /// One more, unless `key` is no right.
+    pub fn push(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if !KEYS.contains(&key) {
+            return Err(format!("{key:?} is not one of {}", KEYS.join(", ")));
+        }
+        check_value(value)?;
+        let list = self.list(key);
+        if !list.iter().any(|each| each == value) {
+            list.push(value.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Each right as its key and its value.
+    pub fn all(&self) -> Vec<(&'static str, String)> {
+        let mut own = self.clone();
+        let mut out = Vec::new();
+        for key in KEYS {
+            let values = std::mem::take(own.list(key));
+            out.extend(values.into_iter().map(|value| (key, value)));
+        }
+        out
     }
 
     fn list(&mut self, key: &str) -> &mut Vec<String> {
@@ -100,8 +134,21 @@ impl Rights {
     }
 }
 
+/// A value that a line of the file can have.
+fn check_value(value: &str) -> Result<(), String> {
+    let wrong = |c: char| c.is_control() || "\"\\#,[]".contains(c);
+    if value.trim().is_empty() || value.contains(wrong) {
+        return Err(format!("{value:?} cannot be a right"));
+    }
+    Ok(())
+}
+
 /// `text` with one more right for `directory`. All other lines stay as the user wrote them.
 pub fn add(text: &str, directory: &str, key: &str, value: &str) -> Result<String, String> {
+    check_value(value)?;
+    if key == "see" || key == "change" {
+        check_directory(value)?;
+    }
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut at = None;
     for (index, line) in text.lines().enumerate() {
@@ -280,6 +327,17 @@ pass = ["mail"]
                 .has("github", "")
         );
         assert!(!Rights::of(&other, "mail").unwrap().has("github", ""));
+        for wrong in ["a\"]\nnet = [\"*", "a, b", "", "#"] {
+            assert!(add("", "one", "pass", wrong).is_err(), "{wrong}");
+        }
+        let mut more = Rights::default();
+        more.push("net", "a").unwrap();
+        assert!(more.push("nets", "a").is_err());
+        let both = Rights::of("[x]\nnet = [\"b\"]", "x").unwrap().and(&more);
+        assert_eq!(
+            both.all(),
+            [("net", "b".to_owned()), ("net", "a".to_owned())]
+        );
         let first = add("", "one", "pass", "a").unwrap();
         assert_eq!(first, "[one]\npass = [\"a\"]\n");
         assert_eq!(

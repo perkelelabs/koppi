@@ -9,11 +9,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::audit::{self, Log, Stops};
 use crate::http::Head;
@@ -32,6 +32,8 @@ const GIVES_FILE: &str = "dev/agents/peti/gives";
 const STOPS_FILE: &str = "dev/agents/peti/stops";
 /// The programs of a box that stand in for those outside.
 const TOOLS: &str = "/run/peti/bin";
+/// Of a box, below its own directory: where the user gives it more.
+const CONTROL: &str = "control";
 /// `pass <name>` and `pass show <name>` work in a box as they do outside.
 const PASS: &str = "#!/bin/sh\n[ \"$1\" = show ] && shift\nexec peti ask pass \"$@\"\n";
 /// So does `tokenhub lease <provider> [<account>] --print-token`.
@@ -346,10 +348,20 @@ fn start(
             .map_err(failed)?;
     }
 
+    // What tyttyy looks for, see `show_session`.
+    let sessions = run.join("sessions");
+    let view = run.join("claude");
+    private(&sessions)?;
+    private(&view.join("sessions"))?;
+    std::os::unix::fs::symlink(home.join(".claude/projects"), view.join("projects"))
+        .map_err(|err| format!("{}: {err}", view.display()))?;
+
     let mut mounts = vec![
         Mount::new(&state, "/home/agent", true),
         Mount::new(&conversations, "/home/agent/.claude/projects/-w", true),
         Mount::new(&tools, TOOLS, false),
+        // Two boxes of one project have the same numbers of processes.
+        Mount::new(&sessions, "/home/agent/.claude/sessions", true),
         Mount::new(&socket, ASK, true),
         Mount::new(project, "/w", true),
     ];
@@ -505,6 +517,10 @@ fn start(
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let ids = ids(run)?;
     podman_command
+        // The name of the command, so that a terminal knows an agent. Podman does not use these.
+        .arg0(command[0])
+        .env("CLAUDE_CONFIG_DIR", &view)
+        .env("TYTTYY_CONTROL", run.join(CONTROL))
         .args(podman(&container, ids, tty, &env, &mounts))
         .arg(image()?)
         .args(["/run/peti/bin/peti", "box-inside"])
@@ -698,6 +714,30 @@ struct Outside {
     container: String,
     log: Arc<Log>,
     has_trail: AtomicBool,
+    /// What the user gave to this box only.
+    extra: Mutex<Rights>,
+}
+
+impl Outside {
+    fn rights(&self) -> Result<Rights> {
+        let extra = self.extra.lock().map_err(|_| "the rights are broken")?;
+        Ok(rights_of(&home()?, &self.project)?.and(&extra))
+    }
+
+    fn give(&self, key: &str, value: &str, always: bool) -> Result<()> {
+        self.log.event(
+            "given",
+            json!({ "right": key, "what": value, "always": always }),
+        );
+        if always {
+            let home = home()?;
+            let directory = below_dev(&home, &self.project);
+            let directory = directory.ok_or("only a project in ~/dev can have rights")?;
+            return add_right(&home.join(RIGHTS_FILE), &directory, key, value);
+        }
+        let mut extra = self.extra.lock().map_err(|_| "the rights are broken")?;
+        extra.push(key, value)
+    }
 }
 
 fn stops(home: &Path) -> Result<Stops> {
@@ -741,13 +781,29 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         )?),
         container,
         has_trail: AtomicBool::new(false),
+        extra: Mutex::default(),
     });
+    let control = UnixListener::bind(all.run.join(CONTROL)).map_err(|err| err.to_string())?;
+    {
+        let all = all.clone();
+        std::thread::spawn(move || {
+            for stream in control.incoming().flatten() {
+                let all = all.clone();
+                std::thread::spawn(move || control_client(stream, &all));
+            }
+        });
+    }
     let is_open = || {
         // The same number could belong to another program later.
         fs::read_to_string(format!("/proc/{pid}/comm"))
             .is_ok_and(|name| ["podman", "peti"].contains(&name.trim()))
     };
+    let mut looked = Instant::now();
     while is_open() {
+        if looked.elapsed() > Duration::from_millis(700) {
+            looked = Instant::now();
+            show_session(&all.run, pid);
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let all = all.clone();
@@ -786,7 +842,7 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
                 Err(err) => no(stream, err.to_string()),
             },
         },
-        ("connect", name) => match reach(&all.project, name) {
+        ("connect", name) => match reach(all, name) {
             Ok(tcp) => {
                 all.log.event("connect", json!({ "to": name }));
                 stream.write_all(b"y").ok()?;
@@ -801,7 +857,7 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
         },
         _ => {
             all.log.event("question", json!({ "what": line }));
-            match answer(&mut stream, &all.dir, &all.project, &line) {
+            match answer(&mut stream, all, &line) {
                 Ok(secret) => {
                     all.log.event("secret", json!({ "what": line }));
                     stream.write_all(&[b"y", &secret[..]].concat()).ok()
@@ -814,6 +870,160 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             }
         }
     }
+}
+
+/// `tyttyy` finds the conversation of Claude in `sessions/<pid>.json`, with the process that it
+/// sees: that of podman. The one of the box has the number that Claude has there.
+fn show_session(run: &Path, pid: &str) -> Option<()> {
+    let files = fs::read_dir(run.join("sessions")).ok()?.flatten();
+    let files = files.filter(|file| file.path().extension().is_some_and(|end| end == "json"));
+    let newest = files.max_by_key(|file| file.metadata().and_then(|data| data.modified()).ok())?;
+    // The box could put a link there.
+    let mut options = fs::OpenOptions::new();
+    let file = options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(newest.path())
+        .ok()?;
+    let mut text = String::new();
+    file.take(64 << 10).read_to_string(&mut text).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let word = |key: &str| {
+        let text = value[key].as_str().unwrap_or_default();
+        let fine = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        if text.chars().all(fine) { text } else { "" }.to_owned()
+    };
+    let own = json!({ "sessionId": word("sessionId"), "status": word("status") }).to_string();
+    let to = run.join("claude/sessions").join(format!("{pid}.json"));
+    if fs::read_to_string(&to).is_ok_and(|old| old == own) {
+        return Some(());
+    }
+    let new = to.with_extension("new");
+    fs::write(&new, own)
+        .and_then(|()| fs::rename(&new, &to))
+        .ok()
+}
+
+/// The user, through a program outside such as pytty: one JSON line, and one as the answer.
+fn control_client(mut stream: UnixStream, all: &Outside) -> Option<()> {
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().ok()?)
+        .take(16 << 10)
+        .read_line(&mut line)
+        .ok()?;
+    let request: Value = serde_json::from_str(&line).unwrap_or_default();
+    let done = control(&request, all).unwrap_or_else(|why| json!({ "error": why }));
+    stream.write_all(format!("{done}\n").as_bytes()).ok()
+}
+
+fn control(request: &Value, all: &Outside) -> Result<Value> {
+    let text = |key: &str| request[key].as_str().unwrap_or_default();
+    let always = request["always"] == true;
+    match text("do") {
+        "state" => {
+            // Waits until it is not what the other side knows.
+            let wait = request["wait"].as_u64().unwrap_or(0).min(20_000);
+            let until = Instant::now() + Duration::from_millis(wait);
+            loop {
+                let state = state(all)?;
+                if state["is"].as_str() != Some(text("known")) || Instant::now() >= until {
+                    return Ok(state);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        "answer" => {
+            let number = request["number"].as_u64().ok_or("which question?")?;
+            let own = own_questions(all)
+                .into_iter()
+                .any(|each| each["number"] == number);
+            if !own {
+                return Err("this question does not wait any more".into());
+            }
+            say(&number.to_string(), request["yes"] == true, always)?;
+            Ok(json!({ "done": true }))
+        }
+        "give" => {
+            let (key, value) = (text("right"), text("what").trim());
+            check_right(key, value)?;
+            if !always && (key == "see" || key == "change") {
+                return Err(
+                    "a box sees another project from its next start: give it always".into(),
+                );
+            }
+            all.give(key, value, always)?;
+            Ok(json!({ "done": true }))
+        }
+        "kill" => {
+            all.log.event("stopped", json!({ "why": "the user" }));
+            kill(&all.container);
+            Ok(json!({ "done": true }))
+        }
+        _ => Err("this is not known".into()),
+    }
+}
+
+/// A right that the user writes by hand.
+fn check_right(key: &str, value: &str) -> Result<()> {
+    let fine = match key {
+        "net" => value == "*" || net::target(value.trim_start_matches("*.")).is_some(),
+        "repo" => git::repository(value).is_some(),
+        "token" => lease(value).map(|_| true)?,
+        "pass" => !value.is_empty() && check_name(value.trim_end_matches("/*")).is_ok(),
+        "see" | "change" => home()?.join("dev").join(value).is_dir(),
+        _ => false,
+    };
+    fine.then_some(()).ok_or_else(|| match key {
+        "net" => "this is no address, such as example.org".into(),
+        "repo" => "this is no repository, such as owner/name".into(),
+        "see" | "change" => "this is no project below ~/dev".into(),
+        _ => "this cannot be given".into(),
+    })
+}
+
+fn own_questions(all: &Outside) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (number, text) in waiting(&all.dir) {
+        let mut lines = text.lines();
+        let (Some(what), Some(_), Some(own)) = (lines.next(), lines.next(), lines.next()) else {
+            continue;
+        };
+        if own == all.container
+            && let Some((kind, what)) = question(what)
+        {
+            out.push(json!({ "number": number, "kind": kind, "what": what }));
+        }
+    }
+    out
+}
+
+fn state(all: &Outside) -> Result<Value> {
+    let extra = all
+        .extra
+        .lock()
+        .map_err(|_| "the rights are broken")?
+        .clone();
+    let home = home()?;
+    let mut rights = Vec::new();
+    let file = rights_of(&home, &all.project);
+    let wrong = file.as_ref().err().cloned();
+    for (list, always) in [(file.unwrap_or_default(), true), (extra, false)] {
+        for (right, what) in list.all() {
+            rights.push(json!({ "right": right, "what": what, "always": always }));
+        }
+    }
+    let state = json!({
+        "project": below_dev(&home, &all.project),
+        "repo": git::origin(Path::new(&all.project)),
+        "questions": own_questions(all),
+        "rights": rights,
+        "wrong": wrong,
+    });
+    // The state is its own number: it is short, and a hash could be the same by accident.
+    let is = state.to_string();
+    let mut state = state;
+    state["is"] = is.into();
+    Ok(state)
 }
 
 /// Each program of the box, before it starts. Only the first process of the box gets this: it asks
@@ -874,7 +1084,7 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
     let Some(wish) = git::wish(method, target) else {
         return refused(&mut stream, "only git is possible here");
     };
-    let rights = home().and_then(|home| Ok((rights_of(&home, &all.project)?, home)));
+    let rights = home().and_then(|home| Ok((all.rights()?, home)));
     let (rights, home) = match rights {
         Ok(all) => all,
         Err(why) => return refused(&mut stream, &why),
@@ -906,9 +1116,9 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
 }
 
 /// A connection to a place that the rights of the directory name.
-fn reach(project: &str, name: &str) -> Result<TcpStream> {
+fn reach(all: &Outside, name: &str) -> Result<TcpStream> {
     let (host, port) = net::target(name).ok_or("this is no address")?;
-    let rights = rights_of(&home()?, project)?;
+    let rights = all.rights()?;
     if !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
         let port = if port == 443 {
             String::new()
@@ -936,27 +1146,26 @@ fn read_line(stream: &mut UnixStream) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| "this is not text".into())
 }
 
-fn answer(stream: &mut UnixStream, dir: &Path, project: &str, text: &str) -> Result<Vec<u8>> {
+fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>> {
     let (name, rest) = question(text).ok_or("this is no question")?;
     let home = home()?;
     if name == "net" {
-        // A yes opens the place for the directory: it is not for one time.
+        // A yes opens the place for this box, or for the directory.
         let (host, port) = net::target(rest).ok_or("this is no address")?;
-        let rights = rights_of(&home, project)?;
+        let rights = all.rights()?;
         if !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
-            wait_for_yes(stream, dir, project, name, rest)?;
-            let directory = below_dev(&home, project).ok_or("only a project in ~/dev")?;
-            add_right(&home.join(RIGHTS_FILE), &directory, "net", rest)?;
+            wait_for_yes(stream, all, name, rest)?;
+            // With `always` it is in the file now.
+            all.give("net", rest, false)?;
         }
         return Ok(format!("{host} is open\n").into_bytes());
     }
-    let rights = rights_of(&home, project)?;
+    let rights = all.rights()?;
     if name == "repo" {
         let repository = git::repository(rest).ok_or("this is no repository: owner/name")?;
-        if !repositories(&home, project, &rights).contains(&repository) {
-            wait_for_yes(stream, dir, project, name, &repository)?;
-            let directory = below_dev(&home, project).ok_or("only a project in ~/dev")?;
-            add_right(&home.join(RIGHTS_FILE), &directory, "repo", &repository)?;
+        if !repositories(&home, &all.project, &rights).contains(&repository) {
+            wait_for_yes(stream, all, name, &repository)?;
+            all.give("repo", &repository, false)?;
         }
         return Ok(format!("{repository} is open\n").into_bytes());
     }
@@ -969,7 +1178,7 @@ fn answer(stream: &mut UnixStream, dir: &Path, project: &str, text: &str) -> Res
         (rest, give(&format!("{GIVES}{own}"), name, rest)?)
     };
     if !rights.has(name, rest) {
-        wait_for_yes(stream, dir, project, name, rest)?;
+        wait_for_yes(stream, all, name, rest)?;
     }
     let out = Command::new(&command[0])
         .args(&command[1..])
@@ -982,14 +1191,12 @@ fn answer(stream: &mut UnixStream, dir: &Path, project: &str, text: &str) -> Res
     Ok(out.stdout)
 }
 
-fn wait_for_yes(
-    stream: &mut UnixStream,
-    dir: &Path,
-    project: &str,
-    name: &str,
-    rest: &str,
-) -> Result<()> {
-    let (number, file) = new_question(dir, &format!("{name} {rest}\n{project}\n"))?;
+fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) -> Result<()> {
+    let (number, file) = new_question(
+        &all.dir,
+        &format!("{name} {rest}\n{}\n{}\n", all.project, all.container),
+    )?;
+    let dir = &all.dir;
     let (yes, no) = (
         dir.join(format!("{number}.yes")),
         dir.join(format!("{number}.no")),
@@ -1087,24 +1294,23 @@ pub fn ask(words: &[&str]) -> Result<()> {
     }
 }
 
-/// Outside: the questions that wait.
-pub fn asks() -> Result<()> {
-    let dir = questions()?;
-    let mut numbers: Vec<u32> = fs::read_dir(&dir)
-        .map_err(|err| err.to_string())?
-        .flatten()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".ask")?
-                .parse()
-                .ok()
+/// The questions that wait, and their numbers.
+fn waiting(dir: &Path) -> Vec<(u32, String)> {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut all: Vec<(u32, String)> = files
+        .filter_map(|file| {
+            let name = file.file_name();
+            let number = name.to_str()?.strip_suffix(".ask")?.parse().ok()?;
+            Some((number, fs::read_to_string(file.path()).ok()?))
         })
         .collect();
-    numbers.sort_unstable();
-    for number in numbers {
-        let text = fs::read_to_string(dir.join(format!("{number}.ask"))).unwrap_or_default();
+    all.sort_unstable();
+    all
+}
+
+/// Outside: shows the questions that wait.
+pub fn asks() -> Result<()> {
+    for (number, text) in waiting(&questions()?) {
         let mut lines = text.lines();
         let (what, project) = (lines.next().unwrap_or("?"), lines.next().unwrap_or("?"));
         println!("{number}\t{}\t{project}", what.trim());
