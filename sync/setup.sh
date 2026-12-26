@@ -7,9 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 host=${1:?usage: sync/setup.sh <ssh-host>}
-files=(peti-sync peti-sync.service peti-sync.timer peti-sync-agy.service peti-sync-agy.path)
+files=(koppi-sync koppi-sync.service koppi-sync.timer koppi-sync-agy.service koppi-sync-agy.path)
 install='set -e; mkdir -p ~/.local/bin ~/.config/systemd/user; cd ~/.config/systemd/user
-  tar -x; mv peti-sync ~/.local/bin/; systemctl --user daemon-reload
-  systemctl --user enable --now peti-sync.timer peti-sync-agy.path'
+  tar -x; mv koppi-sync ~/.local/bin/; systemctl --user daemon-reload
+  systemctl --user enable --now koppi-sync.timer koppi-sync-agy.path'
 tar -c "${files[@]}" | bash -c "$install"
 tar -c "${files[@]}" | ssh -o BatchMode=yes "$host" "$install"

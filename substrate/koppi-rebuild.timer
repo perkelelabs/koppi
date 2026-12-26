@@ -1,5 +1,5 @@
 [Unit]
-Description=Build the peti again each week
+Description=Build the koppi again each week
 
 [Timer]
 OnCalendar=Mon 04:00

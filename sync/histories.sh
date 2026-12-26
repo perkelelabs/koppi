@@ -7,7 +7,7 @@ host=$1 days=${2:-14}
 cd || exit 1
 tmp=$(mktemp -d); trap 'rm -r "$tmp"' EXIT
 send() { # <name for the log>, and paths on stdin
-  if rsync -aRz --from0 --files-from=- --update --partial --timeout=120 --bwlimit="${PETI_BWLIMIT:-650}" \
+  if rsync -aRz --from0 --files-from=- --update --partial --timeout=120 --bwlimit="${KOPPI_BWLIMIT:-650}" \
       -e 'ssh -o BatchMode=yes' ./ "$host:"; then
     echo "ok   $(date -Is) $1"
   else

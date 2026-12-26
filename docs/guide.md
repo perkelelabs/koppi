@@ -164,7 +164,7 @@ osmosis status                                                   # what needs yo
 - What a sync replaces stays for 30 days: `osmosis undo <project>`.
 
 Now you can also **move an agent while you talk to it**. In Preferences > Machines > main, set
-**Move command** to `peti-sync move`. Then drag a tab from this computer onto `main` in the sidebar. The agent
+**Move command** to `koppi-sync move`. Then drag a tab from this computer onto `main` in the sidebar. The agent
 ends here and continues the same conversation there.
 
 ## 6. A git server of your own (optional)
@@ -180,7 +180,7 @@ Build it in your own layer of the recipe, so that it is there after a rebuild:
 ```dockerfile
 FROM docker.io/library/rust:1-bookworm AS status
 RUN cargo install --locked --root /out --git https://github.com/perkelelabs/agent-status --rev <commit>
-# and after your FROM ${PETI_BASE}:
+# and after your FROM ${KOPPI_BASE}:
 COPY --from=status /out/bin/ /usr/local/bin/
 ```
 

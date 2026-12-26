@@ -1,9 +1,0 @@
-# A fresh image each week, on the computer where you run `peti` and have the recipe. It swaps nothing:
-# `peti rebuild main --swap` does, when it suits you, and takes the image that is ready.
-#   cp substrate/peti-rebuild.* ~/.config/systemd/user/ && systemctl --user enable --now peti-rebuild.timer
-[Unit]
-Description=Build and check the recipe of the peti again
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/peti rebuild main --no-swap

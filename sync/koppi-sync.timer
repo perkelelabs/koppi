@@ -1,5 +1,5 @@
 [Unit]
-Description=Run peti-sync every ten minutes
+Description=Run koppi-sync every ten minutes
 
 [Timer]
 OnStartupSec=2min

@@ -4,5 +4,5 @@ Description=Give and take the conversations of agy, and sync the old projects th
 [Service]
 Type=oneshot
 Nice=10
-ExecStart=-%h/.local/bin/peti-sync agy
-ExecStart=%h/.local/bin/peti-sync wake
+ExecStart=-%h/.local/bin/koppi-sync agy
+ExecStart=%h/.local/bin/koppi-sync wake

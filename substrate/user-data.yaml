@@ -1,7 +1,7 @@
 #cloud-config
 # The substrate only runs podman. Nothing else is installed here. Change USER (the same name, uid and
 # home as on your computer) and the ssh key.
-hostname: peti-host
+hostname: koppi-host
 users:
   - name: USER
     uid: 1000
@@ -13,12 +13,12 @@ package_update: true
 packages: [podman, uidmap, slirp4netns, passt, fuse-overlayfs, rsync, qemu-guest-agent, curl, zstd, git, python3]
 write_files:
   # osmosis watches each directory of ~/dev and of the conversations.
-  - path: /etc/sysctl.d/60-peti-sync.conf
+  - path: /etc/sysctl.d/60-koppi-sync.conf
     content: |
       fs.inotify.max_user_watches = 524288
       fs.inotify.max_user_instances = 1024
 runcmd:
-  - sysctl -p /etc/sysctl.d/60-peti-sync.conf
+  - sysctl -p /etc/sysctl.d/60-koppi-sync.conf
   - systemctl enable --now qemu-guest-agent
   - loginctl enable-linger USER
   - sudo -u USER XDG_RUNTIME_DIR=/run/user/1000 systemctl --user enable --now podman.socket

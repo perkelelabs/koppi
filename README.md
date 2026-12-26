@@ -1,8 +1,5 @@
 # koppi
 
-Its name was peti until 2026-12-26. A machine that exists keeps the old name in its container (`peti-<name>`), its paths and
-its image, and `~/.config/peti` still works.
-
 One big Ubuntu container that is used like a computer. Agents and shells live there and not on
 the laptop: pytty and the phone only show them. A koppi is a recipe plus your home, so it can be
 made again at any time and on any host.
@@ -66,7 +63,7 @@ transport = ["koppi", "connect", "main"]
 - `podman` inside is that of the host: containers run next to the koppi, not in it.
 - The koppi has the network of its host: a server on `localhost:3000` is on the host too.
 - A swap ends all programs. Agents continue with their `--resume`. The old container stays as
-  `peti-<name>-old`, as a way back.
+  `koppi-<name>-old`, as a way back.
 - A koppi is not a wall. A program in it can do what you can do on the host. `koppi box` runs a command, such as an
   agent, that sees only its own project ([docs/box.md](docs/box.md)).
 
@@ -81,16 +78,16 @@ Funnel.
 
 - [osmosis](../osmosis/docs/sync.md) keeps `~/dev` and the conversations of Claude, Codex and agy the same on
   both sides, within seconds. Left out: builds, what git ignores (not `.env`), and old projects
-  (`~/.config/osmosis/left-out`; `peti-sync add <project>` takes one in, and so does a Claude session in it).
+  (`~/.config/osmosis/left-out`; `koppi-sync add <project>` takes one in, and so does a Claude session in it).
   `osmosis status` says what needs a person.
-- `sync/setup.sh`, `sync/peti-sync`: what osmosis does not know about the agents.
-  The conversations of agy are SQLite databases, so osmosis never touches them: `peti-sync agy`
+- `sync/setup.sh`, `sync/koppi-sync`: what osmosis does not know about the agents.
+  The conversations of agy are SQLite databases, so osmosis never touches them: `koppi-sync agy`
   makes whole copies (the backup function of SQLite) when a conversation changes, takes the longer one of two when agy does
   not have it open, and merges the rows of the list of conversations. A replaced one stays in
-  `~/.local/state/peti-sync/versions` only when it has something that the new one does not.
-  `peti-sync move` moves the agents of a pytty tab: it ends them on one side, syncs the project
+  `~/.local/state/koppi-sync/versions` only when it has something that the new one does not.
+  `koppi-sync move` moves the agents of a pytty tab: it ends them on one side, syncs the project
   and the conversation, and says which command continues them there. pytty runs it
-  (`move_command = ["peti-sync", "move"]` in `[[hosts]]`) when a tab is dropped on a machine. All that
+  (`move_command = ["koppi-sync", "move"]` in `[[hosts]]`) when a tab is dropped on a machine. All that
   can fail comes before the agents end, and after a late failure they continue where they were.
 - `sync/push.sh`: git projects, one way, without what git ignores.
 - `sync/histories.sh`: conversations of the agents, without logins.

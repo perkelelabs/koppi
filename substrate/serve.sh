@@ -1,5 +1,5 @@
 #!/bin/sh
-# Brings the pytty and the sessions of a peti to your tailnet. Run it once on the host, with the
+# Brings the pytty and the sessions of a koppi to your tailnet. Run it once on the host, with the
 # right to change Tailscale: ssh <host> 'sudo sh -s' < substrate/serve.sh
 # Without HTTPS in the tailnet, the first line prints a link to turn it on.
 set -eu

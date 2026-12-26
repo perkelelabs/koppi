@@ -7,7 +7,7 @@ Before=systemd-user-sessions.service
 Type=oneshot
 RemainAfterExit=yes
 User=@USER@
-ExecStart=/usr/local/lib/peti/home
+ExecStart=/usr/local/lib/koppi/home
 
 [Install]
 WantedBy=multi-user.target

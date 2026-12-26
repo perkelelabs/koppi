@@ -2,10 +2,10 @@
 """What osmosis does not know about the agents: osmosis (~/dev/perkelelabs/osmosis) keeps ~/dev and the
 conversations the same on the computers. The same file runs on each (sync/setup.sh installs it).
 
-  peti-sync agy         give and take the conversations of agy (runs when something changes)
-  peti-sync wake        sync the old projects that a person uses again (a timer does this)
-  peti-sync add <path>  sync a project below ~/dev that is on the list of old ones
-  peti-sync move        end the agents of a pytty tab here and continue them on the other side, or
+  koppi-sync agy         give and take the conversations of agy (runs when something changes)
+  koppi-sync wake        sync the old projects that a person uses again (a timer does this)
+  koppi-sync add <path>  sync a project below ~/dev that is on the list of old ones
+  koppi-sync move        end the agents of a pytty tab here and continue them on the other side, or
                         the other way (the move_command of pytty: JSON on stdin and stdout)
 """
 import base64, fcntl, glob, hashlib, json, os, re, signal, socket, sqlite3, struct, subprocess, sys, time, urllib.parse
@@ -16,14 +16,14 @@ DEV = f"{HOME}/dev"
 # Projects that nobody touched for a while, one path below ~/dev on each line. Only a computer
 # with more projects than the others can hold has this file. osmosis reads it.
 OLD = f"{HOME}/.config/osmosis/left-out"
-VERSIONS = f"{HOME}/.local/state/peti-sync/versions"
+VERSIONS = f"{HOME}/.local/state/koppi-sync/versions"
 FOLDERS = {
     "dev": DEV,
     "claude-conversations": f"{HOME}/.claude/projects",
     "codex-conversations": f"{HOME}/.codex/sessions",
     "agy-files": f"{HOME}/.gemini/antigravity-cli/brain",
     "agy-annotations": f"{HOME}/.gemini/antigravity-cli/annotations",
-    "agy-conversations": f"{HOME}/.local/state/peti-sync/agy",
+    "agy-conversations": f"{HOME}/.local/state/koppi-sync/agy",
 }
 def old():
     try:
@@ -66,7 +66,7 @@ def write(path, text):
     data = text.encode(errors="surrogateescape")
     if os.path.exists(path) and open(path, "rb").read() == data:
         return False
-    new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(path)}"
+    new = f"{HOME}/.local/state/koppi-sync/new/{os.getpid()}-{os.path.basename(path)}"
     for directory in (os.path.dirname(path), os.path.dirname(new)):
         os.makedirs(directory, exist_ok=True)
     with open(new, "wb") as f:
@@ -117,7 +117,7 @@ def is_open(path):
 
 def whole_copy(source, target):
     """Through a file elsewhere: osmosis must not see a half of it."""
-    new = f"{HOME}/.local/state/peti-sync/new/{os.getpid()}-{os.path.basename(target)}"
+    new = f"{HOME}/.local/state/koppi-sync/new/{os.getpid()}-{os.path.basename(target)}"
     for directory in (os.path.dirname(target), os.path.dirname(new)):
         os.makedirs(directory, exist_ok=True)
     a, b = database(source), sqlite3.connect(new)
@@ -172,9 +172,9 @@ def take(theirs, ours):
 
 
 def my_name():
-    """The name of this computer in the shared directory. A peti and its substrate have one home
+    """The name of this computer in the shared directory. A koppi and its substrate have one home
     directory and two host names, so the first name stays."""
-    path = f"{HOME}/.local/state/peti-sync/name"
+    path = f"{HOME}/.local/state/koppi-sync/name"
     if not os.path.exists(path):
         write(path, socket.gethostname())
     return open(path).read()
@@ -186,9 +186,9 @@ def agy():
         return
     me, now = my_name(), time.time()
     os.makedirs(SHARED, exist_ok=True)
-    lock = open(f"{HOME}/.local/state/peti-sync/agy.lock", "w")  # held until the program ends
+    lock = open(f"{HOME}/.local/state/koppi-sync/agy.lock", "w")  # held until the program ends
     fcntl.flock(lock, fcntl.LOCK_EX)
-    seen_file = f"{HOME}/.local/state/peti-sync/agy-seen.json"
+    seen_file = f"{HOME}/.local/state/koppi-sync/agy-seen.json"
     try:
         seen = json.load(open(seen_file))
     except FileNotFoundError:
@@ -275,7 +275,7 @@ def agy_list(me):
 # A tab of pytty moves to another machine: its agents end on one side and continue on the other.
 # `move` runs on the laptop. It asks each side for its part of the work with the commands
 # `move-<part>`, which have JSON on stdin and stdout.
-SELF = f"{HOME}/.local/bin/peti-sync"
+SELF = f"{HOME}/.local/bin/koppi-sync"
 # With no question about the account: nobody looks at the pane when it starts.
 CONTINUE = {"claude": ["c", "--resume"], "codex": ["x", "resume"], "agy": ["a", "--resume"]}
 
@@ -285,7 +285,7 @@ class Stays(Exception):
 
 
 def on(side, part, value=None):
-    """Run a part of the move on `side`: a peti, or None for this computer."""
+    """Run a part of the move on `side`: a koppi, or None for this computer."""
     command = [sys.executable, SELF] if side is None else ["koppi", "run", side, "--", SELF]
     start = time.time()
     out = subprocess.run([*command, f"move-{part}"], input=json.dumps(value).encode(), capture_output=True)
@@ -522,7 +522,7 @@ def move():
     asked = json.load(sys.stdin)
     source, target = asked["from"], asked["to"]
     if source and target:
-        raise Stays("Move the tab to this computer first: two petis do not know each other")
+        raise Stays("Move the tab to this computer first: two koppis do not know each other")
     name = target or "this computer"
     # A pane whose program ended has no process.
     with ThreadPoolExecutor(2) as pool:

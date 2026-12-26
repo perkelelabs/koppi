@@ -1,5 +1,5 @@
 [Unit]
-Description=The sessions of this peti for the other devices of the user
+Description=The sessions of this koppi for the other devices of the user
 # In the iPhone app the app itself is the pytty and brings the sessions to the others.
 ConditionPathExists=!/run/pytty
 

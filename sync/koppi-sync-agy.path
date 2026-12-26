@@ -3,7 +3,7 @@ Description=A conversation of agy changed here, or one came from another compute
 
 [Path]
 PathModified=%h/.gemini/antigravity-cli/conversations
-PathModified=%h/.local/state/peti-sync/agy
+PathModified=%h/.local/state/koppi-sync/agy
 MakeDirectory=yes
 
 [Install]

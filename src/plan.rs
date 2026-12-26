@@ -85,23 +85,23 @@ pub fn valid_host(host: &str) -> bool {
 }
 
 pub fn container(name: &str) -> String {
-    format!("peti-{name}")
+    format!("koppi-{name}")
 }
 
 /// The image that `koppi rebuild` checked and that waits for its swap.
 pub fn next_image(name: &str) -> String {
-    format!("localhost/peti/next:{name}")
+    format!("localhost/koppi/next:{name}")
 }
 
 /// The name of the image of a recipe. The same recipe for the same user and CPU has the same
 /// name on each host, so an image that was sent there is found and not built again.
 pub fn recipe_image(kind: &str, arch: &str, hash: &str) -> String {
-    format!("localhost/peti/{kind}:{arch}-{hash}")
+    format!("localhost/koppi/{kind}:{arch}-{hash}")
 }
 
 /// The newest image for a CPU.
 pub fn newest_image(arch: &str) -> String {
-    format!("localhost/peti/recipe:{arch}")
+    format!("localhost/koppi/recipe:{arch}")
 }
 
 pub fn hash(parts: &[&[u8]]) -> String {
@@ -199,7 +199,7 @@ pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<Stri
     line.extend([
         format!("--name={container}"),
         format!("--hostname={name}"),
-        "--label=peti=1".to_owned(),
+        "--label=koppi=1".to_owned(),
         // The user has the same uid on both sides, and systemd still starts as root.
         "--userns=keep-id".to_owned(),
         "--user=0:0".to_owned(),
@@ -216,10 +216,10 @@ pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<Stri
         format!("--volume={home}:{home}"),
         // Sibling containers instead of nested ones. Their mounts work, because the home has
         // the same path here and on the host.
-        format!("--volume=/run/user/{uid}/podman:/run/peti-podman"),
+        format!("--volume=/run/user/{uid}/podman:/run/koppi-podman"),
         // For tailscaled of the host. Its own directory is a new one after each restart, and it
         // may come after the koppi.
-        "--volume=/run:/run/peti-host:ro".to_owned(),
+        "--volume=/run:/run/koppi-host:ro".to_owned(),
         // Programs come from the recipe, and those of the home can be for another CPU. This
         // directory belongs to the container and goes with it.
         format!("--volume={home}/.local/bin"),
@@ -238,10 +238,10 @@ fn environment(user: &User) -> Vec<String> {
         "SHELL=/usr/bin/zsh".to_owned(),
         "LANG=en_US.UTF-8".to_owned(),
         format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
-        "CONTAINER_HOST=unix:///run/peti-podman/podman.sock".to_owned(),
+        "CONTAINER_HOST=unix:///run/koppi-podman/podman.sock".to_owned(),
         // Not in the home: two koppis, or a koppi and its host, can share one home, and each
         // has its own sessions.
-        "TYTTYY_STATE_DIR=/var/lib/peti/tyttyy".to_owned(),
+        "TYTTYY_STATE_DIR=/var/lib/koppi/tyttyy".to_owned(),
         format!(
             "PATH={home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         ),
@@ -327,16 +327,16 @@ pub fn build(image: &str, base: Option<&str>, build: &Build) -> Vec<String> {
     let mut options = vec![
         format!("--platform=linux/{}", build.arch),
         format!("--tag={image}"),
-        format!("--build-arg=PETI_USER={name}"),
-        format!("--build-arg=PETI_UID={uid}"),
-        format!("--build-arg=PETI_HOME={home}"),
-        format!("--build-arg=PETI_DAY={}", build.day),
-        format!("--label=peti.recipe={}", build.hash),
-        format!("--label=peti.user={name}"),
-        format!("--label=peti.uid={uid}"),
-        format!("--label=peti.home={home}"),
+        format!("--build-arg=KOPPI_USER={name}"),
+        format!("--build-arg=KOPPI_UID={uid}"),
+        format!("--build-arg=KOPPI_HOME={home}"),
+        format!("--build-arg=KOPPI_DAY={}", build.day),
+        format!("--label=koppi.recipe={}", build.hash),
+        format!("--label=koppi.user={name}"),
+        format!("--label=koppi.uid={uid}"),
+        format!("--label=koppi.home={home}"),
     ];
-    options.extend(base.map(|base| format!("--build-arg=PETI_BASE={base}")));
+    options.extend(base.map(|base| format!("--build-arg=KOPPI_BASE={base}")));
     let options: Vec<String> = options.iter().map(|option| quote(option)).collect();
     shell(format!(
         r#"set -e; {ENGINE}
@@ -351,18 +351,18 @@ dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT; tar -x -C "$dir"
 pub fn tidy(keep: &[String]) -> Vec<String> {
     let keep: Vec<String> = keep.iter().map(|name| format!("-e {name}")).collect();
     shell(format!(
-        r#"podman images --filter reference=localhost/peti/recipe --filter reference=localhost/peti/base \
-  --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^localhost/peti/(recipe|base):' | grep -vxF {} | while read -r name; do
+        r#"podman images --filter reference=localhost/koppi/recipe --filter reference=localhost/koppi/base \
+  --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -E '^localhost/koppi/(recipe|base):' | grep -vxF {} | while read -r name; do
   podman untag "$name" "$name"
 done
-podman image prune --force --filter label=peti.recipe"#,
+podman image prune --force --filter label=koppi.recipe"#,
         keep.join(" ")
     ))
 }
 
 /// Recipe, user, uid and home of an image.
 pub fn labels(image: &str) -> Vec<String> {
-    let label = |name| format!("{{{{index .Config.Labels \"peti.{name}\"}}}}");
+    let label = |name| format!("{{{{index .Config.Labels \"koppi.{name}\"}}}}");
     let format = ["recipe", "user", "uid", "home"].map(label).join("\t");
     shell(format!(
         "{ENGINE}\n\"$engine\" image inspect --format '{format}' {image}"
@@ -491,7 +491,7 @@ fn to_the_end(script: String) -> Vec<String> {
     line
 }
 
-/// Stops the koppi and starts `image` in its place. The old container stays as `peti-<name>-old`,
+/// Stops the koppi and starts `image` in its place. The old container stays as `koppi-<name>-old`,
 /// and comes back when the new one does not start.
 pub fn swap(name: &str, image: &str, user: &User) -> Vec<String> {
     let c = container(name);
@@ -543,8 +543,8 @@ pub fn check(name: &str, image: &str, user: &User) -> Vec<String> {
     let mut create = create(name, &c, image, user);
     let mounts = [
         format!("--volume={0}:{0}", user.home),
-        format!("--volume=/run/user/{}/podman:/run/peti-podman", user.uid),
-        "--volume=/run:/run/peti-host:ro".to_owned(),
+        format!("--volume=/run/user/{}/podman:/run/koppi-podman", user.uid),
+        "--volume=/run:/run/koppi-host:ro".to_owned(),
         "--network=host".to_owned(),
     ];
     create.retain(|word| !mounts.contains(word));
@@ -562,7 +562,7 @@ fail() {{ echo "$1" >&2; exit 1; }}
 state=$(podman exec {c} timeout 90 systemctl is-system-running --wait)
 [ "$state" = running ] || fail "systemd is $state: $(podman exec {c} systemctl --failed --plain --no-legend)"
 ready {c} || fail "systemd of the user or tyttyy does not answer"
-podman exec {c} cat /usr/local/lib/peti/checks > "{home}/checks" || fail "the image has no list of checks"
+podman exec {c} cat /usr/local/lib/koppi/checks > "{home}/checks" || fail "the image has no list of checks"
 while read -r line; do
   out=$(podman exec --user={uid} {environment} {c} timeout 60 sh -c "$line" </dev/null 2>&1) \
     || fail "failed: $line: $out"
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn a_koppi_has_the_home_at_the_same_path_and_its_own_session_directory() {
-        let create = create("main", "peti-main", "img", &user());
+        let create = create("main", "koppi-main", "img", &user());
         assert!(create.contains(&"--volume=/home/user:/home/user".to_owned()));
         assert_eq!(create.last().unwrap(), "img");
         let exec = exec("main", &user(), false, &args(&["tyttyy", "serve"]));
@@ -717,22 +717,22 @@ mod tests {
             !exec.contains(&"--tty".to_owned()),
             "a pty would change the protocol bytes"
         );
-        assert!(exec.contains(&"--env=TYTTYY_STATE_DIR=/var/lib/peti/tyttyy".to_owned()));
+        assert!(exec.contains(&"--env=TYTTYY_STATE_DIR=/var/lib/koppi/tyttyy".to_owned()));
         assert_eq!(
             exec[exec.len() - 3..],
-            args(&["peti-main", "tyttyy", "serve"])
+            args(&["koppi-main", "tyttyy", "serve"])
         );
     }
 
     #[test]
     fn a_koppi_starts_nothing_but_itself_on_its_host() {
         assert!(
-            !create("main", "peti-main", "img", &user())
+            !create("main", "koppi-main", "img", &user())
                 .iter()
                 .any(|a| a.contains("restart"))
         );
         let unit = enable_at_boot("main").pop().unwrap();
-        assert!(unit.contains("ExecStart=/usr/bin/podman start peti-main\n"));
+        assert!(unit.contains("ExecStart=/usr/bin/podman start koppi-main\n"));
         assert!(!unit.contains("podman-restart"));
     }
 
@@ -790,11 +790,11 @@ mod tests {
 
     #[test]
     fn old_images_go_and_all_others_stay() {
-        let script = tidy(&args(&["localhost/peti/recipe:amd64-1"]))
+        let script = tidy(&args(&["localhost/koppi/recipe:amd64-1"]))
             .pop()
             .unwrap();
-        assert!(script.contains("grep -vxF -e localhost/peti/recipe:amd64-1 |"));
-        assert!(script.contains("prune --force --filter label=peti.recipe"));
+        assert!(script.contains("grep -vxF -e localhost/koppi/recipe:amd64-1 |"));
+        assert!(script.contains("prune --force --filter label=koppi.recipe"));
     }
 
     #[test]
@@ -802,7 +802,7 @@ mod tests {
         let script = check("main", "img", &user()).pop().unwrap();
         assert!(script.contains("--network=none") && !script.contains("--network=host"));
         assert!(!script.contains("--volume=/home/user:/home/user"));
-        assert!(!script.contains("/run/peti-podman "));
+        assert!(!script.contains("/run/koppi-podman "));
         assert!(script.contains(r#"--volume="$test_home":/home/user img"#));
     }
 
@@ -810,9 +810,9 @@ mod tests {
     fn a_swap_removes_only_the_container_that_is_older_than_the_old_one() {
         let script = swap("main", "img", &user()).pop().unwrap();
         let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text}"));
-        assert!(at("podman create") < at("podman stop peti-main "));
-        assert!(at("podman rename peti-main peti-main-old") < at("podman rename peti-main-new"));
-        assert!(script.contains("--name=peti-main-new"));
+        assert!(at("podman create") < at("podman stop koppi-main "));
+        assert!(at("podman rename koppi-main koppi-main-old") < at("podman rename koppi-main-new"));
+        assert!(script.contains("--name=koppi-main-new"));
     }
 
     #[test]

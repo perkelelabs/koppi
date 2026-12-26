@@ -30,12 +30,12 @@ const BASE: &[(&str, bool, &[u8])] = base![
     "pins" false,
     "fetch" true,
     "root/etc/skel/.zshrc" false,
-    "root/etc/systemd/system/peti-home.service" false,
-    "root/etc/systemd/system/user@.service.d/peti.conf" false,
+    "root/etc/systemd/system/koppi-home.service" false,
+    "root/etc/systemd/system/user@.service.d/koppi.conf" false,
     "root/etc/systemd/user/pytty.service" false,
     "root/etc/systemd/user/tyttyy-listen.service" false,
-    "root/etc/tmpfiles.d/peti.conf" false,
-    "root/usr/local/lib/peti/home" true,
+    "root/etc/tmpfiles.d/koppi.conf" false,
+    "root/usr/local/lib/koppi/home" true,
 ];
 
 const HELP: &str = "\
@@ -204,10 +204,7 @@ fn registry_path() -> Result<PathBuf> {
     let state = dir("XDG_STATE_HOME").map(PathBuf::from);
     let home = || dir("HOME").map(|home| PathBuf::from(home).join(".local/state"));
     let state = state.or_else(home).ok_or("HOME is not set")?;
-    Ok(new_or_old(
-        state.join("koppi/koppis"),
-        state.join("peti/petis"),
-    ))
+    Ok(state.join("koppi/koppis"))
 }
 
 fn registry() -> Result<Registry> {
@@ -278,15 +275,6 @@ fn new(name: &str, host: &str) -> Result<()> {
     Ok(())
 }
 
-/// The name of this program was peti until 2026-12-26.
-fn new_or_old(new: PathBuf, old: PathBuf) -> PathBuf {
-    if !new.exists() && old.exists() {
-        old
-    } else {
-        new
-    }
-}
-
 /// The mounts of a koppi must be there before it.
 fn prepare_host(host: &str) -> Result<()> {
     let script = "mkdir -p \"$HOME/.local/bin\" && systemctl --user enable --now podman.socket";
@@ -306,16 +294,11 @@ struct Recipe {
 
 impl Recipe {
     fn read() -> Result<Self> {
-        let set = std::env::var_os("KOPPI_RECIPE")
-            .or_else(|| std::env::var_os("PETI_RECIPE"))
-            .filter(|dir| !dir.is_empty());
+        let set = std::env::var_os("KOPPI_RECIPE").filter(|dir| !dir.is_empty());
         let own = match set {
             Some(dir) => Some(PathBuf::from(dir)),
             None => std::env::var_os("HOME")
-                .map(|home| {
-                    let config = Path::new(&home).join(".config");
-                    new_or_old(config.join("koppi/recipe"), config.join("peti/recipe"))
-                })
+                .map(|home| Path::new(&home).join(".config/koppi/recipe"))
                 .filter(|dir| dir.exists()),
         };
         if let Some(dir) = own
@@ -441,7 +424,7 @@ fn rebuild(name: &str, when: Swap) -> Result<()> {
     let arch = arch_of(&host)?;
     let recipe = Recipe::read()?;
     let next = plan::next_image(name);
-    let label = "--format={{index .Config.Labels \"peti.recipe\"}}\t{{.Id}}";
+    let label = "--format={{index .Config.Labels \"koppi.recipe\"}}\t{{.Id}}";
     let ready = output(&host, &args(&["podman", "image", "inspect", label, &next]));
     let running = args(&["podman", "inspect", "--format={{.Image}}", &container(name)]);
     let running = output(&host, &running).unwrap_or_default();

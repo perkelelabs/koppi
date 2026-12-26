@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs as the user at each start of the peti. It never replaces a file of the home.
+# Runs as the user at each start of the koppi. It never replaces a file of the home.
 set -eu
 cd
 if [ ! -e .zshrc ]; then cp -rn /etc/skel/. .; fi

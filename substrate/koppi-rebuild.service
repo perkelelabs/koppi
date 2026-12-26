@@ -1,0 +1,9 @@
+# A fresh image each week, on the computer where you run `koppi` and have the recipe. It swaps nothing:
+# `koppi rebuild main --swap` does, when it suits you, and takes the image that is ready.
+#   cp substrate/koppi-rebuild.* ~/.config/systemd/user/ && systemctl --user enable --now koppi-rebuild.timer
+[Unit]
+Description=Build and check the recipe of the koppi again
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/koppi rebuild main --no-swap
