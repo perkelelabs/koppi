@@ -9,6 +9,7 @@ mod http;
 mod net;
 mod plan;
 mod rights;
+mod tools;
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -120,8 +121,9 @@ fn run(words: &[&str]) -> Result<()> {
         ["box-answers", pid, project, model, own, log] => {
             boxed::answers(pid, project, model, own, log)
         }
-        ["box-inside", uid, gid, home, model, command @ ..] if !command.is_empty() => {
-            boxed::inside(uid, gid, home, model, command).map(|code| std::process::exit(code))
+        ["box-inside", uid, gid, home, project, model, command @ ..] if !command.is_empty() => {
+            boxed::inside(uid, gid, home, project, model, command)
+                .map(|code| std::process::exit(code))
         }
         ["log"] => boxed::log(None, false),
         ["log", "--follow"] => boxed::log(None, true),
@@ -130,6 +132,9 @@ fn run(words: &[&str]) -> Result<()> {
         ["boxes"] => boxed::boxes(),
         ["kill", name] => boxed::stop(name),
         ["box-ports", model] => boxed::ports(model),
+        ["box-tool", program, args @ ..] => {
+            boxed::use_tool(program, args).map(|code| std::process::exit(code))
+        }
         ["ask", rest @ ..] if !rest.is_empty() => boxed::ask(rest),
         ["asks"] => boxed::asks(),
         ["allow", number] => boxed::say(number, true, false),

@@ -183,14 +183,15 @@ pub fn model(unix: UnixStream, tcp: TcpStream, log: &Arc<Log>) -> Option<()> {
     Some(())
 }
 
-/// Inside: a port for the model at `port`, where the agent looks for it, and the proxy for HTTPS.
-pub fn listen(port: Option<u16>) -> Result<(), String> {
+/// Inside: a port for each of `models`, where the agent looks for it, and the proxy for HTTPS.
+pub fn listen(models: &[u16]) -> Result<(), String> {
     let on = |port: u16| {
         TcpListener::bind(("127.0.0.1", port)).map_err(|err| format!("port {port}: {err}"))
     };
     let proxy = on(PROXY)?;
-    if let Some(model) = port.map(on).transpose()? {
-        std::thread::spawn(move || serve(&model, model_client));
+    for port in models {
+        let (port, model) = (*port, on(*port)?);
+        std::thread::spawn(move || serve(&model, move |tcp| model_client(tcp, port)));
     }
     let github = on(git::PORT)?;
     std::thread::spawn(move || {
@@ -203,7 +204,7 @@ pub fn listen(port: Option<u16>) -> Result<(), String> {
     Ok(())
 }
 
-fn serve(listener: &TcpListener, client: fn(TcpStream) -> Option<()>) {
+fn serve(listener: &TcpListener, client: impl Fn(TcpStream) -> Option<()> + Copy + Send + 'static) {
     for stream in listener.incoming().flatten() {
         std::thread::spawn(move || client(stream));
     }
@@ -245,8 +246,8 @@ pub fn outside(line: &str) -> Option<UnixStream> {
     Some(stream)
 }
 
-fn model_client(tcp: TcpStream) -> Option<()> {
-    let mut unix = outside("model")?;
+fn model_client(tcp: TcpStream, port: u16) -> Option<()> {
+    let mut unix = outside(&format!("model {port}"))?;
     let mut answer = [0];
     unix.read_exact(&mut answer).ok()?;
     (answer[0] == b'y').then(|| join(unix, tcp, |_| {}))

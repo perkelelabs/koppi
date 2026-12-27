@@ -9,7 +9,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::audit::{self, Log, Stops};
 use crate::http::Head;
 use crate::rights::{self, Rights};
-use crate::{entry, git, net};
+use crate::{entry, git, net, tools};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -52,6 +52,12 @@ done
 [ -n "$which" ] && [ -n "$print" ] || fail
 exec koppi ask token "$which"
 "#;
+/// `mailbox` and `web3` run outside: see `tools`.
+const BROKER: &str = "#!/bin/sh\nexec koppi box-tool \"${0##*/}\" \"$@\"\n";
+const AGENTLEMAN: &str = r#"#!/bin/sh
+[ "$1" = launch ] && { shift 2; exec "$@"; }
+exec koppi box-tool agentleman "$@"
+"#;
 /// An answer is a secret, not a file.
 const LONGEST: u64 = 1 << 20;
 /// A question that nobody answered.
@@ -60,6 +66,9 @@ const PATIENCE: Duration = Duration::from_secs(30 * 60);
 /// What a box can ask for besides tokens, when ~/dev/agents/koppi/gives does not say more.
 const GIVES: &str = "pass = pass show -- {}
 ";
+
+/// Where Codex has its model.
+const CODEX_HOSTS: [&str; 1] = ["chatgpt.com"];
 
 // --- pure logic ---
 
@@ -94,19 +103,40 @@ pub struct Ids {
 const START: &str = r#"
 id -un "$1" >/dev/null 2>&1 || useradd -M -U -u "$1" -s /usr/bin/zsh agent || exit 1
 user=$(id -un "$1") && { [ "$user" = agent ] || {
-    usermod -l agent -d /home/agent "$user" && groupmod -n agent "$(id -gn "$1")"
+    usermod -l agent "$user" && groupmod -n agent "$(id -gn "$1")"
 }; } || exit 1
 rm -f /etc/sudoers.d/* && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent && chmod 440 /etc/sudoers.d/agent
 printf 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY"\n' >> /etc/sudoers.d/agent
 # The rules and settings of the user name these places.
-ln -sfn /p /home/agent/dev
-old=$2
-[ -e "$old" ] || { mkdir -p "$(dirname "$old")" && ln -s /home/agent "$old"; }
-mkdir -p /home/agent/.local && ln -sfn /usr/local/bin /home/agent/.local/bin && chown -h agent:agent /home/agent/.local /home/agent/.local/bin
+# The paths are those of outside, so that a conversation or a git worktree is the same one on both sides.
+ln -sfn "$3" /w && ln -sfn "$2/dev" /p
+[ "$2" = /home/agent ] || [ -e /home/agent ] || ln -s "$2" /home/agent
+# The hooks of the agents name this one, and it tells the one outside.
+[ ! -e /usr/local/bin/agentleman ] || ln -sfn /run/koppi/bin/agentleman /usr/local/bin/agentleman
+# Podman in the box is that of the user, in a user namespace of its own. Its containers have the network of the box,
+# so they reach what the box may reach. With the capability on the file, and not as root, the kernel lets
+# newuidmap write the numbers: the box has no CAP_SYS_ADMIN.
+if [ -x /usr/bin/newuidmap ]; then
+    chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap
+    setcap cap_setuid+ep /usr/bin/newuidmap && setcap cap_setgid+ep /usr/bin/newgidmap
+    printf 'agent:1:%s\nagent:%s:60000\n' "$(($1 - 1))" "$(($1 + 1))" | tee /etc/subuid > /etc/subgid
+    mkdir -p /etc/containers/containers.conf.d
+    printf '[containers]\nnetns="host"\ncgroups="disabled"\n[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' \
+        > /etc/containers/containers.conf.d/koppi.conf
+fi
+install -d -m 700 -o "$1" "/run/user/$1"
+usermod -d "$2" agent > /dev/null 2>&1; mkdir -p "$2/.local" && ln -sfn /usr/local/bin "$2/.local/bin" && chown -h agent:agent "$2/.local" "$2/.local/bin"
 "#;
 
 /// The arguments of podman up to the image. All that is not named here is not in the box.
-pub fn podman(name: &str, ids: Ids, tty: bool, env: &[String], mounts: &[Mount]) -> Vec<String> {
+pub fn podman(
+    name: &str,
+    project: &str,
+    ids: Ids,
+    tty: bool,
+    env: &[String],
+    mounts: &[Mount],
+) -> Vec<String> {
     let mut out: Vec<String> = [
         "run",
         "--rm",
@@ -120,11 +150,17 @@ pub fn podman(name: &str, ids: Ids, tty: bool, env: &[String], mounts: &[Mount])
         "--network=none",
         "--user=0:0",
         "--security-opt=label=disable",
+        // Podman in the box mounts a /proc for its containers, and the kernel only lets it when this one hides
+        // nothing. The box is no root of the host, so the files there stay closed for it.
+        "--security-opt=unmask=/proc/*",
+        // That of the host. The box has its own.
+        "--unsetenv=CONTAINER_HOST",
         "--shm-size=1g",
         "--tz=local",
         // Ctrl-P is for the program. Podman does not take an empty list from inside a koppi.
         "--detach-keys=ctrl-^,ctrl-^,ctrl-^,ctrl-^",
-        "--workdir=/w",
+        "--workdir",
+        project,
         "--entrypoint=",
     ]
     .map(str::to_owned)
@@ -155,12 +191,19 @@ pub fn podman(name: &str, ids: Ids, tty: bool, env: &[String], mounts: &[Mount])
 /// The environment variables that go into a box. Others can be a secret or lead to something
 /// outside.
 pub fn is_shown(name: &str) -> bool {
-    const NAMES: [&str; 5] = [
+    const NAMES: [&str; 11] = [
         "LANG",
         "TERM",
         "COLORTERM",
         "DISABLE_AUTOUPDATER",
         "CLAUDE_CODE_SANDBOXED",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "CLOUD_CODE_URL",
+        "AICODE_ENDPOINT_URL",
+        "USER_INFO_OVERRIDE_URL",
+        "WEB3_PROFILE",
+        // A number, for the title of the pane.
+        "PYTTY_PANE",
     ];
     NAMES.contains(&name)
         || ["LC_", "TERM_PROGRAM", "ANTHROPIC_"]
@@ -277,9 +320,10 @@ fn private(dir: &Path) -> Result<()> {
 }
 
 pub fn run(words: &[&str]) -> Result<()> {
-    if Path::new(ASK).exists() {
-        return Err("this is in a box already".into());
-    }
+    let (has_choice, words) = match words {
+        ["--default", rest @ ..] => (true, rest),
+        all => (false, all),
+    };
     let (wants, words) = match words {
         ["--vm", rest @ ..] => (Some(true), rest),
         ["--podman", rest @ ..] => (Some(false), rest),
@@ -288,13 +332,36 @@ pub fn run(words: &[&str]) -> Result<()> {
     let command = match words {
         ["--", command @ ..] if !command.is_empty() => command,
         [] => &["zsh"][..],
-        _ => return Err("koppi box [--vm|--podman] [-- <command>]".into()),
+        _ => return Err("koppi box [--default] [--vm|--podman] [-- <command>]".into()),
     };
+    let plain = || {
+        Err(format!(
+            "{}: {}",
+            command[0],
+            Command::new(command[0]).args(&command[1..]).exec()
+        ))
+    };
+    if Path::new(ASK).exists() {
+        return if has_choice {
+            plain()
+        } else {
+            Err("this is in a box already".into())
+        };
+    }
+    if has_choice && std::env::var_os("KOPPI_NO_BOX").is_some_and(|value| !value.is_empty()) {
+        return plain();
+    }
     let home = home()?;
     let project = std::env::current_dir().and_then(fs::canonicalize);
     let project = project.map_err(|err| format!("the project: {err}"))?;
     let project_text = project.to_string_lossy().into_owned();
-    check_project(&home.to_string_lossy(), &project_text)?;
+    match check_project(&home.to_string_lossy(), &project_text) {
+        Err(why) if has_choice => {
+            eprintln!("koppi: without a box: {why}");
+            return plain();
+        }
+        other => other?,
+    }
     let mut rights = rights_of(&home, &project_text)?;
     if let Some(vm) = wants {
         rights.runtime = vec![if vm { "vm" } else { "podman" }.to_owned()];
@@ -341,19 +408,19 @@ fn start(
     let lock = fs::File::create(&lock).map_err(|err| format!("{}: {err}", lock.display()))?;
     lock.lock().map_err(|err| format!("the lock: {err}"))?;
     let stops = stops(home)?;
-    seed_claude(home, &state)?;
-    // Podman would make the places of the mounts as its own root, and the user could not delete them.
-    for dir in ["projects/-w", "sessions", "skills", "agents"] {
-        private(&state.join(".claude").join(dir))?;
+    // A box before this one could have left links in its home, and what is written there now would go through them.
+    for path in [
+        ".claude",
+        ".codex",
+        ".gemini/config",
+        &format!("{AGY}/conversations"),
+        &format!("{AGY}/brain"),
+    ] {
+        drop_links(&state, Path::new(path))?;
     }
-    for file in [".zshrc", ".claude/CLAUDE.md", ".claude/settings.json"] {
-        let file = state.join(file);
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&file)
-            .map_err(|err| format!("{}: {err}", file.display()))?;
-    }
+    seed_claude(home, &state, &project_text)?;
+    seed_codex(home, &state, &project_text)?;
+    seed_agy(home, &state, &project_text)?;
     let socket = run.join("ask");
     let listener = UnixListener::bind(&socket).map_err(|err| format!("the socket: {err}"))?;
     let program = std::env::current_exe().map_err(|err| err.to_string())?;
@@ -361,12 +428,26 @@ fn start(
     private(&tools)?;
     let failed = |err: std::io::Error| format!("{}: {err}", tools.display());
     fs::copy(&program, tools.join("koppi")).map_err(failed)?;
-    for (name, text) in [("pass", PASS), ("tokenhub", TOKENHUB)] {
+    for (name, text) in [
+        ("pass", PASS),
+        ("tokenhub", TOKENHUB),
+        ("mailbox", BROKER),
+        ("web3", BROKER),
+        ("agentleman", AGENTLEMAN),
+    ] {
         let file = tools.join(name);
         fs::write(&file, text)
             .and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o755)))
             .map_err(failed)?;
     }
+
+    // Below those of Codex, so that osmosis has them too. Codex outside only looks in directories of a year.
+    let talks = home.join(".codex/sessions/koppi").join(&name);
+    private(&talks)?;
+    bring_talk(home, &state, &talks, &project_text, command);
+    let login = run.join("login");
+    private(&login)?;
+    copy_logins(home, run);
 
     // What tyttyy looks for, see `show_session`.
     let sessions = run.join("sessions");
@@ -376,22 +457,38 @@ fn start(
     std::os::unix::fs::symlink(home.join(".claude/projects"), view.join("projects"))
         .map_err(|err| format!("{}: {err}", view.display()))?;
 
+    let own_home = |path: &str| {
+        home.join(path)
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_owned()
+    };
     let mut mounts = vec![
-        Mount::new(&state, "/home/agent", true),
-        Mount::new(&conversations, "/home/agent/.claude/projects/-w", true),
+        Mount::new(&state, &own_home(""), true),
+        Mount::new(
+            &conversations,
+            &own_home(&format!(".claude/projects/{name}")),
+            true,
+        ),
+        Mount::new(&talks, &own_home(".codex/sessions"), true),
+        Mount::new(&login, LOGIN, true),
         Mount::new(&tools, TOOLS, false),
         // Two boxes of one project have the same numbers of processes.
-        Mount::new(&sessions, "/home/agent/.claude/sessions", true),
+        Mount::new(&sessions, &own_home(".claude/sessions"), true),
         Mount::new(&socket, ASK, true),
-        Mount::new(project, "/w", true),
+        Mount::new(project, &project_text, true),
     ];
     let settings = home.join(SETTINGS);
     fs::create_dir_all(&settings).map_err(|err| format!("{}: {err}", settings.display()))?;
     // Or an agent could give itself rights. A mount cannot be moved away.
     if project == home.join("dev/agents") {
-        mounts.push(Mount::new(&settings, "/w/koppi", false));
+        mounts.push(Mount::new(
+            &settings,
+            &format!("{project_text}/koppi"),
+            false,
+        ));
     }
-    mounts.extend(guard_git(project, "/w")?);
+    mounts.extend(guard_git(home, project)?);
     // The rules and skills of the agents have no secrets.
     for path in [
         ".zshrc",
@@ -399,13 +496,19 @@ fn start(
         ".claude/settings.json",
         ".claude/skills",
         ".claude/agents",
+        ".codex/AGENTS.md",
+        ".codex/hooks.json",
+        ".codex/skills",
+        ".gemini/config/skills",
+        ".gemini/config/hooks.json",
     ] {
         // Podman mounts the target of a link.
         if let Ok(real) = fs::canonicalize(home.join(path)) {
-            mounts.push(Mount::new(&real, &format!("/home/agent/{path}"), false));
+            mounts.push(Mount::new(&real, &own_home(path), false));
         }
     }
     let dev = home.join("dev");
+    mounts.extend(skills(home));
     let mut names: Vec<(&str, bool)> = Vec::new();
     names.extend(rights.see.iter().map(|name| (name.as_str(), false)));
     names.extend(rights.change.iter().map(|name| (name.as_str(), true)));
@@ -413,7 +516,7 @@ fn start(
         names.push(("agents", false));
     }
     for (name, writes) in names {
-        let (path, to) = (dev.join(name), format!("/p/{name}"));
+        let (path, to) = (dev.join(name), format!("{}/{name}", dev.display()));
         // A link could lead to a place that the rights do not name.
         match fs::canonicalize(&path) {
             Ok(real) if real == path => mounts.push(Mount::new(&path, &to, writes)),
@@ -426,10 +529,10 @@ fn start(
             }
         }
         if name == "agents" && writes {
-            mounts.push(Mount::new(&settings, "/p/agents/koppi", false));
+            mounts.push(Mount::new(&settings, &format!("{to}/koppi"), false));
         }
         if writes {
-            mounts.extend(guard_git(&path, &to)?);
+            mounts.extend(guard_git(home, &path)?);
         }
     }
 
@@ -439,6 +542,8 @@ fn start(
         mounts.push(Mount::new(&machine.dir, MACHINE, false));
     }
 
+    make_places(home, &state, &mounts)?;
+    let ids = ids(run)?;
     let mut podman_command = Command::new("podman");
     let mut env: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -448,15 +553,12 @@ fn start(
     let mut set = |name: &str, value: &str| env.push(format!("{name}={value}"));
     // The login that tokenhub made for this session.
     if let Some(dir) = std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR") {
-        let login = run.join("login");
-        private(&login)?;
         let from = Path::new(&dir).join(".credentials.json");
         if from.exists() {
             fs::copy(&from, login.join(".credentials.json"))
                 .map_err(|err| format!("the login: {err}"))?;
         }
-        mounts.push(Mount::new(&login, "/run/koppi/login", true));
-        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/run/koppi/login");
+        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", LOGIN);
     }
     // The settings of git in the home are not there.
     for (key, names) in [
@@ -492,10 +594,11 @@ fn start(
         set(name, "127.0.0.1,localhost");
     }
     for (name, value) in [
-        ("HOME", "/home/agent"),
+        ("HOME", own_home("").as_str()),
         ("USER", "agent"),
         ("LOGNAME", "agent"),
         ("SHELL", "/usr/bin/zsh"),
+        ("XDG_RUNTIME_DIR", &format!("/run/user/{}", ids.uid)),
     ] {
         set(name, value);
     }
@@ -527,7 +630,7 @@ fn start(
             "runtime": if machine.is_some() { "vm" } else { "podman" },
         }),
     );
-    let model = model_port().unwrap_or_default().to_string();
+    let model = model_ports();
     Command::new(&program)
         .args([
             "box-answers",
@@ -537,6 +640,9 @@ fn start(
             own,
             &log.to_string_lossy(),
         ])
+        // For agentleman: what this box is to it.
+        .env("AGENTLEMAN_BOX_PID", std::process::id().to_string())
+        .env("AGENTLEMAN_BOX_ARGS", json!(command).to_string())
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -544,19 +650,19 @@ fn start(
         .spawn()
         .map_err(|err| format!("the answers: {err}"))?;
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let ids = ids(run)?;
     podman_command
         // The name of the command, so that a terminal knows an agent. Podman does not use these.
         .arg0(command[0])
         .env("CLAUDE_CONFIG_DIR", &view)
         .env("TYTTYY_CONTROL", run.join(CONTROL))
-        .args(podman(&container, ids, tty, &env, &mounts))
+        .args(podman(&container, &project_text, ids, tty, &env, &mounts))
         .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
         .arg(image()?)
         .args(machine.iter().flat_map(Machine::command))
         .args(["/run/koppi/bin/koppi", "box-inside"])
         .args([&ids.uid.to_string(), &ids.gid.to_string()])
         .arg(home)
+        .arg(&project_text)
         .arg(&model)
         .args(command);
     Err(format!("podman: {}", podman_command.exec()))
@@ -664,7 +770,7 @@ fn image() -> Result<String> {
 /// The settings and hooks of a repository name programs, and git runs them outside of the box too:
 /// for the user, for `osmosis` and for `git-home`. So the box cannot change them. A mount of `.git`
 /// itself keeps it from being replaced as a whole.
-fn guard_git(project: &Path, to: &str) -> Result<Vec<Mount>> {
+fn guard_git(home: &Path, project: &Path) -> Result<Vec<Mount>> {
     let git = project.join(".git");
     if !git.exists() {
         let made = Command::new("git")
@@ -676,52 +782,465 @@ fn guard_git(project: &Path, to: &str) -> Result<Vec<Mount>> {
         }
     }
     if git.is_file() {
-        return Ok(vec![Mount::new(&git, &format!("{to}/.git"), false)]);
+        let mut all = vec![Mount::new(&git, &git.to_string_lossy(), false)];
+        if let Some(main) = main_git(home, project, &git) {
+            all.extend(guard(&main)?);
+        }
+        return Ok(all);
     }
+    guard(&git)
+}
+
+/// The repository of a linked worktree. It has to know the worktree too: the file alone could name any directory.
+fn main_git(home: &Path, project: &Path, git: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(git).ok()?;
+    let own = fs::canonicalize(text.trim().strip_prefix("gitdir: ")?).ok()?;
+    let main = own.parent()?.parent()?;
+    let back = fs::read_to_string(own.join("gitdir")).ok()?;
+    let fine = own.parent()?.ends_with(".git/worktrees")
+        && main.starts_with(home)
+        && !main.starts_with(project)
+        && fs::canonicalize(back.trim()).ok()? == fs::canonicalize(git).ok()?;
+    fine.then(|| main.to_owned())
+}
+
+fn guard(git: &Path) -> Result<Vec<Mount>> {
     let hooks = git.join("hooks");
     fs::create_dir_all(&hooks).map_err(|err| format!("{}: {err}", hooks.display()))?;
     let mut all = vec![
-        Mount::new(&git, &format!("{to}/.git"), true),
-        Mount::new(&hooks, &format!("{to}/.git/hooks"), false),
+        Mount::new(git, &git.to_string_lossy(), true),
+        Mount::new(&hooks, &hooks.to_string_lossy(), false),
     ];
     for name in ["config", "config.worktree"] {
         let file = git.join(name);
         if !file.exists() {
             fs::write(&file, "").map_err(|err| format!("{}: {err}", file.display()))?;
         }
-        all.push(Mount::new(&file, &format!("{to}/.git/{name}"), false));
+        all.push(Mount::new(&file, &file.to_string_lossy(), false));
     }
     Ok(all)
 }
 
-/// The port of the model on this computer: `tokenhub run` adds the login there. The box gets a
-/// port with the same number.
-fn model_port() -> Option<u16> {
-    let url = std::env::var("ANTHROPIC_BASE_URL").ok()?;
+/// The ports of the model on this computer, such as `4001,4002`: `tokenhub run` adds the login there. The box gets
+/// ports with the same numbers.
+fn model_ports() -> String {
+    let names = [
+        "ANTHROPIC_BASE_URL",
+        "CLOUD_CODE_URL",
+        "AICODE_ENDPOINT_URL",
+        "USER_INFO_OVERRIDE_URL",
+    ];
+    let mut ports: Vec<u16> = names
+        .iter()
+        .filter_map(|name| local_port(&std::env::var(name).ok()?))
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+    ports.join(",")
+}
+
+fn local_port(url: &str) -> Option<u16> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;
     rest.split('/').next()?.parse().ok()
 }
 
-/// The first program in the box, as root: makes the user, starts the ports, and holds the command.
-pub fn inside(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -> Result<i32> {
-    if !entry::is_machine() {
-        return begin(uid, gid, home, model, command);
+fn numbers(ports: &str) -> Vec<u16> {
+    ports
+        .split(',')
+        .filter_map(|port| port.parse().ok())
+        .collect()
+}
+
+/// Where a box has the logins that tokenhub made for this session. They work for some hours and cannot make new ones.
+const LOGIN: &str = "/run/koppi/login";
+
+/// Codex and agy have their login in a file, and tokenhub writes a new one there before it ends.
+fn copy_logins(home: &Path, run: &Path) {
+    let codex = std::env::var_os("CODEX_HOME").map(|dir| Path::new(&dir).join("auth.json"));
+    let agy = std::env::var_os("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        .map(|_| home.join(".gemini/antigravity-cli/antigravity-oauth-token"));
+    for (from, name) in [(codex, "codex"), (agy, "agy")] {
+        let Some(new) = from.and_then(|from| fs::read(from).ok()) else {
+            continue;
+        };
+        let to = run.join("login").join(name);
+        if fs::read(&to).is_ok_and(|old| old == new) {
+            continue;
+        }
+        let next = to.with_extension("new");
+        // The box could put a link there.
+        let _ = fs::remove_file(&next);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&next);
+        let _ = file
+            .and_then(|mut file| file.write_all(&new))
+            .and_then(|()| fs::rename(&next, &to));
     }
-    let code = entry::close_kernel().and_then(|()| begin(uid, gid, home, model, command));
+}
+
+fn link(to: &str, at: &Path) -> Result<()> {
+    if fs::read_link(at).is_ok_and(|old| old == Path::new(to)) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(at);
+    std::os::unix::fs::symlink(to, at).map_err(|err| format!("{}: {err}", at.display()))
+}
+
+/// The settings of Codex name other projects: only the first lines, which are for all, go in.
+fn seed_codex(home: &Path, state: &Path, project: &str) -> Result<()> {
+    let dir = state.join(".codex");
+    private(&dir)?;
+    link(&format!("{LOGIN}/codex"), &dir.join("auth.json"))?;
+    let to = dir.join("config.toml");
+    let own = fs::read_to_string(home.join(".codex/config.toml")).unwrap_or_default();
+    replace(&to, &codex_settings(&own, &home.to_string_lossy(), project))
+}
+
+fn codex_settings(own: &str, home: &str, project: &str) -> String {
+    let hooks = format!("[hooks.state.\"{home}/.codex/hooks.json:");
+    let mut section = "";
+    let mut out = Vec::new();
+    for line in own.lines() {
+        if line.starts_with('[') {
+            section = line;
+        }
+        let key = line.split('=').next().unwrap_or_default().trim();
+        let goes = match section {
+            "" => ["model", "model_reasoning_effort"].contains(&key),
+            "[tui]" | "[features]" | "[hooks.state]" => true,
+            // Or it asks whether the hooks of the user are fine.
+            other => other.starts_with(&hooks),
+        };
+        if goes && !line.trim().is_empty() {
+            out.push(line.to_owned());
+        }
+    }
+    out.push(format!(
+        "[projects.\"{project}\"]\ntrust_level = \"trusted\"\n"
+    ));
+    out.join("\n")
+}
+
+/// In the home of a box. It could put a link there.
+fn replace(to: &Path, text: &str) -> Result<()> {
+    let new = to.with_extension(format!("{}.new", std::process::id()));
+    let _ = fs::remove_file(&new);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new);
+    file.and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&new, to))
+        .map_err(|err| format!("{}: {err}", to.display()))
+}
+
+/// Removes each link on the way from `top` to `path` below it.
+fn drop_links(top: &Path, path: &Path) -> Result<()> {
+    let mut at = top.to_owned();
+    for part in path {
+        at.push(part);
+        if at.is_symlink() {
+            fs::remove_file(&at).map_err(|err| format!("{}: {err}", at.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The places of the mounts in the home of the box. Podman would make them as its own root, and the user could not
+/// delete them.
+fn make_places(home: &Path, state: &Path, mounts: &[Mount]) -> Result<()> {
+    // From older versions.
+    if state.join("dev").is_symlink() {
+        let _ = fs::remove_file(state.join("dev"));
+    }
+    let home = home.to_string_lossy();
+    for (index, mount) in mounts.iter().enumerate() {
+        let is_in = |other: &Mount| other.to != home && Path::new(&mount.to).starts_with(&other.to);
+        let Ok(path) = Path::new(&mount.to).strip_prefix(&*home) else {
+            continue;
+        };
+        if path.as_os_str().is_empty() || mounts[..index].iter().any(is_in) {
+            continue;
+        }
+        let place = state.join(path);
+        drop_links(state, path)?;
+        if Path::new(&mount.from).is_dir() {
+            private(&place)?;
+        } else if !place.exists() {
+            if let Some(parent) = place.parent() {
+                private(parent)?;
+            }
+            fs::write(&place, "").map_err(|err| format!("{}: {err}", place.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The conversation that `command` continues, when it began outside of a box: Codex and agy have those of all projects
+/// in one place.
+fn bring_talk(home: &Path, state: &Path, talks: &Path, project: &str, command: &[&str]) {
+    let Some(id) = command.iter().find_map(|word| talk(word)) else {
+        return;
+    };
+    let ending = format!("-{id}.jsonl");
+    let top = home.join(".codex/sessions");
+    for path in files_below(&top, 4) {
+        let is_it = path.to_string_lossy().ends_with(&ending);
+        if !is_it || path.starts_with(top.join("koppi")) {
+            continue;
+        }
+        let mut line = String::new();
+        let read = fs::File::open(&path)
+            .and_then(|file| BufReader::new(file).take(1 << 20).read_line(&mut line));
+        let first: Value = serde_json::from_str(&line).unwrap_or_default();
+        // Another project would show itself here.
+        let is_own = first["payload"]["cwd"]
+            .as_str()
+            .is_some_and(|cwd| Path::new(cwd).starts_with(project));
+        if read.is_err() || !is_own {
+            continue;
+        }
+        if let (Ok(below), Some(name)) = (path.strip_prefix(&top), path.file_name()) {
+            let dir = talks.join(below.parent().unwrap_or(Path::new("")));
+            // The same file, so that both sides have what comes next.
+            let _ = private(&dir).map(|()| fs::hard_link(&path, dir.join(name)));
+        }
+    }
+    let (from, to) = (home.join(AGY), state.join(AGY));
+    if !agy_files(&to, id).iter().any(|name| to.join(name).exists())
+        && agy_project(&from, id).is_some_and(|own| Path::new(&own).starts_with(project))
+    {
+        copy_agy(&from, &to, id);
+    }
+}
+
+const AGY: &str = ".gemini/antigravity-cli";
+
+/// The number of a conversation: `--resume <id>`, `--resume=<id>`, `resume <id>`.
+fn talk(word: &str) -> Option<&str> {
+    let id = word.rsplit('=').next()?;
+    let fine = id.len() == 36
+        && id.char_indices().all(|(at, c)| {
+            if [8, 13, 18, 23].contains(&at) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    fine.then_some(id)
+}
+
+fn files_below(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => out.push(entry.path()),
+            Ok(kind) if kind.is_dir() && depth > 0 => {
+                out.extend(files_below(&entry.path(), depth - 1))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The directory that agy has for a conversation in its list.
+fn agy_project(agy: &Path, id: &str) -> Option<String> {
+    // `id` is a number: see `talk`.
+    let query =
+        format!("select workspace_uris from conversation_summaries where conversation_id = '{id}'");
+    let out = Command::new("python3")
+        .args(["-I", "-c", "import sqlite3, sys\nfor row in sqlite3.connect(sys.argv[1], timeout=5).execute(sys.argv[2]): print(row[0])"])
+        .arg(agy.join("conversation_summaries.db"))
+        .arg(query)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let start = text.find("file://")? + 7;
+    let rest = &text[start..];
+    Some(rest[..rest.find(['"', ',', ']', '\n']).unwrap_or(rest.len())].to_owned())
+}
+
+fn agy_files(agy: &Path, id: &str) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = ["db", "db-wal"]
+        .iter()
+        .map(|end| PathBuf::from(format!("conversations/{id}.{end}")))
+        .collect();
+    let top = Path::new("brain").join(id);
+    // Not through a link that a box made.
+    if !agy.join(&top).is_symlink() {
+        let files = files_below(&agy.join(top), 6);
+        all.extend(
+            files
+                .iter()
+                .filter_map(|file| file.strip_prefix(agy).ok().map(Path::to_owned)),
+        );
+    }
+    all
+}
+
+fn copy_agy(from: &Path, to: &Path, id: &str) {
+    // An old one next to a new database would put its old pages into it.
+    for end in ["db-wal", "db-shm"] {
+        let _ = fs::remove_file(to.join(format!("conversations/{id}.{end}")));
+    }
+    for name in agy_files(from, id) {
+        let mut options = fs::OpenOptions::new();
+        let file = options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(from.join(&name));
+        let Ok(mut file) = file.and_then(|file| {
+            if file.metadata()?.is_file() {
+                Ok(file)
+            } else {
+                Err(std::io::ErrorKind::InvalidInput.into())
+            }
+        }) else {
+            continue;
+        };
+        let place = to.join(&name);
+        let new = place.with_extension("koppi-new");
+        let _ = place.parent().map(private);
+        let _ = fs::remove_file(&new);
+        let out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new);
+        let _ = out
+            .and_then(|mut out| std::io::copy(&mut file, &mut out))
+            .and_then(|_| fs::rename(&new, &place));
+    }
+}
+
+/// At the end of a box: the conversations that agy had there since `start`, for the lists and the sync outside.
+/// One of outside that another project has stays as it is.
+fn keep_agy(home: &Path, state: &Path, project: &str, start: std::time::SystemTime) {
+    let (from, to) = (state.join(AGY), home.join(AGY));
+    // The box is gone, so no new link can come.
+    if ["conversations", "brain"]
+        .iter()
+        .any(|name| drop_links(state, &Path::new(AGY).join(name)).is_err())
+    {
+        return;
+    }
+    for file in files_below(&from.join("conversations"), 0) {
+        let id = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let is_new = file
+            .metadata()
+            .and_then(|data| data.modified())
+            .is_ok_and(|time| time >= start);
+        if !is_new || file.extension().is_none_or(|end| end != "db") || talk(&id) != Some(&id) {
+            continue;
+        }
+        let there = to.join(format!("conversations/{id}.db"));
+        // Another project has it, or it went on outside.
+        let is_other = there.exists()
+            && (agy_project(&to, &id).is_some_and(|own| !Path::new(&own).starts_with(project))
+                || there
+                    .metadata()
+                    .and_then(|data| data.modified())
+                    .is_ok_and(|time| {
+                        file.metadata()
+                            .and_then(|data| data.modified())
+                            .is_ok_and(|own| time > own)
+                    }));
+        if !is_other {
+            copy_agy(&from, &to, &id);
+        }
+    }
+}
+
+fn seed_agy(home: &Path, state: &Path, project: &str) -> Result<()> {
+    let dir = state.join(".gemini/antigravity-cli");
+    private(&dir)?;
+    link(
+        &format!("{LOGIN}/agy"),
+        &dir.join("antigravity-oauth-token"),
+    )?;
+    let to = dir.join("settings.json");
+    let own =
+        fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap_or_default();
+    let own: Value = serde_json::from_str(&own).unwrap_or_default();
+    let mut new = json!({ "trustedWorkspaces": [project] });
+    for key in ["altScreenMode", "model"] {
+        if !own[key].is_null() {
+            new[key] = own[key].clone();
+        }
+    }
+    replace(&to, &new.to_string())
+}
+
+/// Skills are often links into a project that the box does not see otherwise.
+fn skills(home: &Path) -> Vec<Mount> {
+    let dev = home.join("dev");
+    let mut all: Vec<Mount> = Vec::new();
+    for dir in [".claude/skills", ".codex/skills", ".gemini/config/skills"] {
+        for entry in fs::read_dir(home.join(dir)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !path.is_symlink() {
+                continue;
+            }
+            if let Ok(real) = fs::canonicalize(&path)
+                && real.join("SKILL.md").is_file()
+                && let Ok(below) = real.strip_prefix(&dev)
+            {
+                let mount = Mount::new(&real, &real.to_string_lossy(), false);
+                // All of `agents` is there already.
+                if !below.starts_with("agents") && !all.contains(&mount) {
+                    all.push(mount);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The first program in the box, as root: makes the user, starts the ports, and holds the command.
+pub fn inside(
+    uid: &str,
+    gid: &str,
+    home: &str,
+    project: &str,
+    model: &str,
+    command: &[&str],
+) -> Result<i32> {
+    if !entry::is_machine() {
+        return begin(uid, gid, home, project, model, command);
+    }
+    let code = entry::close_kernel().and_then(|()| begin(uid, gid, home, project, model, command));
     entry::stop_machine(code.unwrap_or_else(|err| {
         eprintln!("koppi: {err}");
         125
     }))
 }
 
-fn begin(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -> Result<i32> {
+fn begin(
+    uid: &str,
+    gid: &str,
+    home: &str,
+    project: &str,
+    model: &str,
+    command: &[&str],
+) -> Result<i32> {
     // Before anything of the agent runs: only the first one that asks for the log gets it.
     let mut trail = net::outside("trail").ok_or("there is no log")?;
     let mut answer = [0];
     trail
         .read_exact(&mut answer)
         .map_err(|err| format!("the log: {err}"))?;
-    entry::prepare(START, &[uid, home])?;
+    entry::prepare(START, &[uid, home, project])?;
     let number = |text: &str| text.parse::<u32>().map_err(|err| err.to_string());
     let mut ports = Command::new("/run/koppi/bin/koppi")
         .args(["box-ports", model])
@@ -741,7 +1260,7 @@ fn begin(uid: &str, gid: &str, home: &str, model: &str, command: &[&str]) -> Res
 }
 
 pub fn ports(model: &str) -> Result<()> {
-    net::listen(model.parse().ok().filter(|port| *port != 0))?;
+    net::listen(&numbers(model))?;
     let mut out = std::io::stdout();
     out.write_all(b".")
         .and_then(|()| out.flush())
@@ -770,29 +1289,28 @@ fn below_dev(home: &Path, project: &str) -> Option<String> {
 }
 
 /// The settings of Claude name all projects and their last questions: only this one goes in.
-fn seed_claude(home: &Path, state: &Path) -> Result<()> {
+fn seed_claude(home: &Path, state: &Path, project: &str) -> Result<()> {
     let to = state.join(".claude.json");
     let from = home.join(".claude.json");
-    if to.exists() || !from.exists() {
+    let own = !to.is_symlink() && to.exists();
+    if !own && !from.exists() {
         return Ok(());
     }
-    let filter = "{hasCompletedOnboarding, lastOnboardingVersion, theme, installMethod, autoUpdates, \
-                  projects: {\"/w\": {hasTrustDialogAccepted: true}}} | with_entries(select(.value != null))";
+    let filter = if own {
+        ".projects[$project].hasTrustDialogAccepted = true"
+    } else {
+        "{hasCompletedOnboarding, lastOnboardingVersion, theme, installMethod, autoUpdates, \
+         projects: {($project): {hasTrustDialogAccepted: true}}} | with_entries(select(.value != null))"
+    };
     let out = Command::new("jq")
-        .arg(filter)
-        .arg(&from)
+        .args(["--arg", "project", project, filter])
+        .arg(if own { &to } else { &from })
         .output()
         .map_err(|err| format!("jq: {err}"))?;
     if !out.status.success() {
         return Err("the settings of Claude cannot be read".into());
     }
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&to);
-    file.and_then(|mut file| file.write_all(&out.stdout))
-        .map_err(|err| format!("{}: {err}", to.display()))
+    replace(&to, &String::from_utf8_lossy(&out.stdout))
 }
 
 // --- questions and answers ---
@@ -804,10 +1322,15 @@ struct Outside {
     /// Of this box: gone at its end.
     run: PathBuf,
     project: String,
-    model: u16,
+    model: Vec<u16>,
     container: String,
     log: Arc<Log>,
     has_trail: AtomicBool,
+    /// Codex talks to its model itself, with the login of the session.
+    is_codex: bool,
+    has_browser: AtomicBool,
+    /// The number of the next command of `tool`.
+    tools: AtomicU32,
     /// What the user gave to this box only.
     extra: Mutex<Rights>,
 }
@@ -867,7 +1390,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         run: dir.join(own),
         dir,
         project: project.to_owned(),
-        model: model.parse().unwrap_or(0),
+        model: numbers(model),
         log: Arc::new(Log::new(
             Path::new(log),
             stops(&home()?)?,
@@ -875,6 +1398,9 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         )?),
         container,
         has_trail: AtomicBool::new(false),
+        is_codex: std::env::var_os("CODEX_HOME").is_some(),
+        has_browser: AtomicBool::new(false),
+        tools: AtomicU32::new(0),
         extra: Mutex::default(),
     });
     let control = UnixListener::bind(all.run.join(CONTROL)).map_err(|err| err.to_string())?;
@@ -892,11 +1418,15 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         fs::read_to_string(format!("/proc/{pid}/comm"))
             .is_ok_and(|name| ["podman", "koppi"].contains(&name.trim()))
     };
+    let start = std::time::SystemTime::now();
     let mut looked = Instant::now();
     while is_open() {
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
             show_session(&all.run, pid);
+            if let Ok(home) = home() {
+                copy_logins(&home, &all.run);
+            }
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -911,6 +1441,22 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         .args(["rm", "--force", "--ignore", "--time=2", &all.container])
         .stdout(Stdio::null())
         .status();
+    let home = home()?;
+    let name = claude_name(project);
+    // Another box of the project can still write to them.
+    let command = std::env::var("AGENTLEMAN_BOX_ARGS").unwrap_or_default();
+    let command: Vec<String> = serde_json::from_str(&command).unwrap_or_default();
+    if command.first().is_some_and(|program| program == "agy") {
+        keep_agy(
+            &home,
+            &home.join(".local/state/koppi/box").join(name),
+            project,
+            start,
+        );
+    }
+    if all.has_browser.load(Ordering::Relaxed) {
+        end_browser(&all.run.join("tools"));
+    }
     all.log.event("end", json!({}));
     let _ = fs::remove_dir_all(&all.run);
     Ok(())
@@ -926,15 +1472,22 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
     match line.split_once(' ').unwrap_or((&line, "")) {
         ("trail", "") => trail(stream, all),
         ("github", "") => github(stream, all),
-        ("model", "") => match all.model {
-            0 => no(stream, "there is no model".into()),
-            port => match TcpStream::connect(("127.0.0.1", port)) {
+        ("model", port) => match port.parse().ok().filter(|port| all.model.contains(port)) {
+            None => no(stream, "there is no model".into()),
+            Some(port) => match TcpStream::connect(("127.0.0.1", port)) {
                 Ok(tcp) => {
                     stream.write_all(b"y").ok()?;
                     net::model(stream, tcp, &all.log)
                 }
                 Err(err) => no(stream, err.to_string()),
             },
+        },
+        ("tool", "") => match tool(&mut stream, all) {
+            Ok(()) => Some(()),
+            Err(why) => {
+                all.log.event("refused", json!({ "tool": why }));
+                no(stream, why)
+            }
         },
         ("connect", name) => match reach(all, name) {
             Ok(tcp) => {
@@ -964,6 +1517,132 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             }
         }
     }
+}
+
+/// `mailbox` or `web3` for the box.
+fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
+    let failed = |err: std::io::Error| err.to_string();
+    let mut lines = BufReader::new(stream.try_clone().map_err(failed)?);
+    let request = tools::request(&mut lines)?;
+    let mut words = vec![request.program.clone()];
+    words.extend(request.plan.args.iter().cloned());
+    let is_hook = request.program == "agentleman";
+    if !is_hook {
+        all.log
+            .event("tool", json!({ "args": words, "profile": request.profile }));
+    }
+    match &request.plan.needs {
+        tools::Needs::Nothing => {}
+        tools::Needs::Right(key, value) => {
+            if !all.rights()?.has(key, value) {
+                wait_for_yes(stream, all, key, value)?;
+                all.give(key, value, false)?;
+            }
+        }
+        tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text)?,
+    }
+    if request.program == "web3" && !has_word("web3", b"WEB3_MOUNT") {
+        return Err("this web3 is too old for a box: its browser would see all of the home".into());
+    }
+    // In the home: a browser is a container of the host.
+    let top = all.run.join("tools");
+    let dir = top.join(all.tools.fetch_add(1, Ordering::Relaxed).to_string());
+    private(&dir)?;
+    let args = request.place(&dir)?;
+    let mut command = if request.program == "web3" {
+        all.has_browser.store(true, Ordering::Relaxed);
+        let mut web3 = web3(all);
+        web3.envs((!request.profile.is_empty()).then_some(("WEB3_PROFILE", &request.profile)));
+        web3
+    } else {
+        Command::new(&request.program)
+    };
+    let mut child = command
+        .args(&args)
+        .current_dir(dir.join("out"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("{}: {err}", request.program))?;
+    if let Some(mut stdin) = child.stdin.take()
+        && is_hook
+    {
+        let input = tools::payload(&request.input, |path| outside_path(all, path));
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    stream.write_all(b"y").map_err(failed)?;
+    let done = tools::respond(stream, &out, &dir);
+    let _ = fs::remove_dir_all(&dir);
+    done
+}
+
+/// The container of web3 that sees `files`. Not killed at once, so that a profile is written.
+fn end_browser(files: &Path) {
+    let filter = format!("--filter=volume={}", files.display());
+    let Ok(out) = Command::new("podman")
+        .args(["ps", "--quiet", &filter])
+        .output()
+    else {
+        return;
+    };
+    for id in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        let _ = Command::new("podman")
+            .args(["rm", "--force", "--ignore", "--time=10", id])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// The browser of this box: a container of its own, which sees only the files of the commands.
+fn web3(all: &Outside) -> Command {
+    let mut command = Command::new("web3");
+    command
+        .env("WEB3_SESSION", all.container.trim_start_matches("koppi-"))
+        .env("WEB3_MOUNT", all.run.join("tools"))
+        .env("WEB3_NO_OPEN", "1")
+        .env("WEB3_NO_DEV_MOUNT", "1")
+        .env_remove("WEB3_PROFILE")
+        .env_remove("WEB3_ATTACH");
+    command
+}
+
+/// Where a conversation of the box is outside.
+fn outside_path(all: &Outside, path: &str) -> Option<String> {
+    let home = home().ok()?;
+    let name = claude_name(&all.project);
+    let state = home.join(".local/state/koppi/box").join(&name);
+    let below = Path::new(path).strip_prefix(&home).ok()?;
+    let conversations = Path::new(".claude/projects").join(&name);
+    let (top, rest) = if let Ok(rest) = below.strip_prefix(&conversations) {
+        (home.join(&conversations), rest)
+    } else if let Ok(rest) = below.strip_prefix(".codex/sessions") {
+        (home.join(".codex/sessions/koppi").join(&name), rest)
+    } else {
+        (state.join(AGY), below.strip_prefix(AGY).ok()?)
+    };
+    let real = fs::canonicalize(top.join(rest)).ok()?;
+    let is_in = real.starts_with(fs::canonicalize(top).ok()?);
+    is_in.then(|| real.to_string_lossy().into_owned())
+}
+
+/// Whether a program knows a setting: an old one would not say that it does not.
+fn has_word(program: &str, word: &[u8]) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let file = std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|file| file.is_file());
+    file.and_then(|file| fs::read(file).ok())
+        .is_some_and(|data| data.windows(word.len()).any(|part| part == word))
+}
+
+/// Inside a box: runs `mailbox` or `web3` outside.
+pub fn use_tool(program: &str, args: &[&str]) -> Result<i32> {
+    let mut stream = net::outside("tool").ok_or("this is not in a box")?;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    tools::ask(&mut stream, program, &args)
 }
 
 /// `tyttyy` finds the conversation of Claude in `sessions/<pid>.json`, with the process that it
@@ -1063,6 +1742,7 @@ fn check_right(key: &str, value: &str) -> Result<()> {
         "net" => value == "*" || net::target(value.trim_start_matches("*.")).is_some(),
         "repo" => git::repository(value).is_some(),
         "token" => lease(value).map(|_| true)?,
+        "mail" | "web" => value == "*" || check_name(value).is_ok(),
         "pass" => !value.is_empty() && check_name(value.trim_end_matches("/*")).is_ok(),
         "see" | "change" => home()?.join("dev").join(value).is_dir(),
         _ => false,
@@ -1213,7 +1893,8 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
 fn reach(all: &Outside, name: &str) -> Result<TcpStream> {
     let (host, port) = net::target(name).ok_or("this is no address")?;
     let rights = all.rights()?;
-    if !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
+    let is_model = all.is_codex && port == 443 && CODEX_HOSTS.contains(&host.as_str());
+    if !is_model && !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
         let port = if port == 443 {
             String::new()
         } else {
@@ -1360,6 +2041,14 @@ pub fn ask(words: &[&str]) -> Result<()> {
     stream
         .write_all(format!("{}\n", words.join(" ")).as_bytes())
         .map_err(failed)?;
+    wait(&mut stream)?;
+    std::io::copy(&mut stream.take(LONGEST), &mut std::io::stdout()).map_err(failed)?;
+    Ok(())
+}
+
+/// Inside a box: until the user said yes. What comes next is the answer.
+pub fn wait(stream: &mut impl Read) -> Result<()> {
+    let failed = |err: std::io::Error| err.to_string();
     let mut kind = [0];
     loop {
         if stream.read(&mut kind).map_err(failed)? == 0 {
@@ -1375,10 +2064,7 @@ pub fn ask(words: &[&str]) -> Result<()> {
                 eprintln!("koppi: waiting for the user, outside of the box: koppi allow {number}");
             }
             b'.' => {}
-            b'y' => {
-                std::io::copy(&mut stream.take(LONGEST), &mut std::io::stdout()).map_err(failed)?;
-                return Ok(());
-            }
+            b'y' => return Ok(()),
             _ => {
                 let mut why = String::new();
                 stream.take(1000).read_to_string(&mut why).map_err(failed)?;
@@ -1431,7 +2117,8 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
         let directory = below_dev(&home, lines.next().unwrap_or_default());
         let directory = directory.ok_or("only a project in ~/dev can have rights")?;
         let (key, value) = match name {
-            "pass" | "net" | "token" | "repo" => (name, rest),
+            "pass" | "net" | "token" | "repo" | "mail" | "web" => (name, rest),
+            "do" => return Err("this is asked each time: koppi allow without --always".into()),
             _ => ("give", name),
         };
         add_right(&home.join(RIGHTS_FILE), &directory, key, value)?;
@@ -1529,16 +2216,17 @@ mod tests {
     #[test]
     fn a_box_names_all_that_it_shows() {
         let mounts = [
-            Mount::new(Path::new("/home/me/dev/one"), "/w", true),
+            Mount::new(Path::new("/home/me/dev/one"), "/home/me/dev/one", true),
             Mount::new(
                 Path::new("/home/me/dev/one/.git/config"),
-                "/w/.git/config",
+                "/home/me/dev/one/.git/config",
                 false,
             ),
-            Mount::new(Path::new("/home/me/dev/two"), "/p/two", false),
+            Mount::new(Path::new("/home/me/dev/two"), "/home/me/dev/two", false),
         ];
         let args = podman(
             "koppi-box-1",
+            "/home/me/dev/one",
             Ids {
                 uid: 1000,
                 gid: 1000,
@@ -1556,9 +2244,9 @@ mod tests {
         assert_eq!(
             volumes,
             [
-                "--volume=/home/me/dev/one:/w:rw",
-                "--volume=/home/me/dev/one/.git/config:/w/.git/config:ro",
-                "--volume=/home/me/dev/two:/p/two:ro",
+                "--volume=/home/me/dev/one:/home/me/dev/one:rw",
+                "--volume=/home/me/dev/one/.git/config:/home/me/dev/one/.git/config:ro",
+                "--volume=/home/me/dev/two:/home/me/dev/two:ro",
             ]
         );
         assert!(args.contains(&"--network=none".to_owned()) && !args.contains(&"--tty".to_owned()));
@@ -1569,6 +2257,66 @@ mod tests {
         for map in ["0:1:1000", "1000:0:1", "1001:1001:64536"] {
             assert!(args.contains(&format!("--uidmap={map}")), "{map}");
         }
+    }
+
+    #[test]
+    fn the_settings_of_codex_name_no_other_project() {
+        let own = "model = \"m\"\nnotify = [\"x\"]\nmodel_reasoning_effort = \"high\"\n[projects.\"/home/me/dev/two\"]\nmodel = 1\n";
+        assert_eq!(
+            codex_settings(own, "/home/me", "/home/me/dev/one"),
+            "model = \"m\"\nmodel_reasoning_effort = \"high\"\n[projects.\"/home/me/dev/one\"]\ntrust_level = \"trusted\"\n"
+        );
+    }
+
+    #[test]
+    fn the_number_of_a_conversation() {
+        let id = "01a2b7f3-afdf-7ea2-a53a-cae2709dcd0f";
+        assert_eq!(talk(id), Some(id));
+        assert_eq!(talk(&format!("--resume={id}")), Some(id));
+        assert_eq!(talk("../../../../../../../../etc/passwd1234"), None);
+        assert_eq!(talk("--dangerously-skip-permissions"), None);
+    }
+
+    #[test]
+    fn a_link_in_the_home_of_a_box_leads_nowhere() {
+        let top = std::env::temp_dir().join(format!("koppi-links-{}", std::process::id()));
+        let (home, state, other) = (top.join("home"), top.join("state"), top.join("other"));
+        for dir in [&home, &state, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&other, state.join(".gemini")).unwrap();
+        drop_links(&state, &Path::new(AGY).join("brain")).unwrap();
+        seed_agy(&home, &state, "/home/me/dev/one").unwrap();
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        assert!(state.join(AGY).join("settings.json").is_file());
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_brings_only_its_own_repository() {
+        let home = std::env::temp_dir().join(format!("koppi-worktree-{}", std::process::id()));
+        fs::create_dir_all(home.join("dev/two")).unwrap();
+        let home = fs::canonicalize(&home).unwrap();
+        let own = home.join("dev/main/.git/worktrees/two");
+        fs::create_dir_all(&own).unwrap();
+        let (project, git) = (home.join("dev/two"), home.join("dev/two/.git"));
+        fs::write(&git, format!("gitdir: {}\n", own.display())).unwrap();
+        fs::write(own.join("gitdir"), "/elsewhere/.git\n").unwrap();
+        assert_eq!(main_git(&home, &project, &git), None);
+        fs::write(own.join("gitdir"), format!("{}\n", git.display())).unwrap();
+        assert_eq!(
+            main_git(&home, &project, &git),
+            Some(home.join("dev/main/.git"))
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_ports_of_the_model() {
+        assert_eq!(local_port("http://127.0.0.1:4001/oauth2"), Some(4001));
+        assert_eq!(local_port("https://api.anthropic.com"), None);
+        assert_eq!(numbers("4001,4002"), [4001, 4002]);
+        assert!(numbers("").is_empty());
     }
 
     #[test]

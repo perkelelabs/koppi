@@ -10,13 +10,15 @@ cd ~/dev/shop && koppi box -- claude
 | In the box | |
 |---|---|
 | The user | `agent`, with `sudo` without a password. What it installs is gone at the end |
-| `/w` | the project of the directory, to read and write |
-| `/p` | other projects that it may see (`~/dev` leads there too) |
-| `/home/agent` | an own home for each project, which stays (`~/.local/state/koppi/box`) |
+| The project of the directory | at its own path, to read and write. `/w` leads there too |
+| Other projects that it may see | at their own paths. `/p` is `~/dev` |
+| The home | an own one for each project, which stays (`~/.local/state/koppi/box`) |
 | The rules and skills of the agents | to read |
-| The model, through `tokenhub run` | yes |
+| The model of Claude, Codex or agy, through `tokenhub run` | yes |
+| `podman` | an own one, with the network of the box |
+| `mailbox`, `web3` | what the rights name, see below |
 | `git` with the GitHub repository of the project | yes, without a login in the box |
-| All else: network, tailnet, `pass`, tokens, SSH, podman, other sessions | no |
+| All else: network, tailnet, `pass`, tokens, SSH, the podman of the computer, other sessions | no |
 
 ## The rights of a directory
 
@@ -29,6 +31,8 @@ token = ["cloudflare/me"]              # these accounts of tokenhub
 repo = ["me/shop-docs"]                # GitHub repositories besides its own
 see = ["perkelelabs/web-kit"]          # other projects, to read
 change = ["shop-docs"]                 # other projects, to read and write, with their repositories
+mail = ["me@example.org"]               # reads this account with mailbox; "*" is all
+web = ["none", "me@example.org"]       # web3: a browser without logins, or this profile
 net = ["*.crates.io", "example.org:8443"]  # the web (443 and 80); "*" is all of the internet
 give = ["name"]                        # own kinds, see below
 runtime = ["vm"]                       # a virtual machine, see below. Without it: ["podman"]
@@ -39,6 +43,34 @@ at once. A mistake in the file is an error, and the box does not start.
 
 `~/dev/agents/koppi/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
 reads it.
+
+## As the default
+
+`koppi box --default -- <command>` is for scripts that always want a box, such as the `c`, `x` and `a` of the user. It runs the
+command as it is when this is a box already, when `KOPPI_NO_BOX` is set, and in a directory that cannot have a box (the home,
+`~/dev`, or a place outside of the home), which it says. All else that fails is an error: it never leaves a box out in silence.
+
+- `--resume <id>` finds a conversation that began outside of a box when it belongs to the project. Those of Codex are in
+  `~/.codex/sessions/koppi/<project>`, and those of agy go to the ones outside as the box ends.
+- The hooks of `agentleman` work: it runs outside with `AGENTLEMAN_BOX_PID` and `AGENTLEMAN_BOX_ARGS`, the process of the box and its
+  command. No other program of outside gets hooks.
+
+## Mail and the browser
+
+`mailbox` and `web3` in a box are requests to the ones outside, where the logins stay. Files go along with the request and the
+answer: no path of the box is used outside.
+
+- `mailbox`: `accounts`, `search`, `read`, `attachment`, `fetch-code`, `drafts` and `calendar` with the right `mail`. `send` and a change of
+  the calendar ask the user each time, with all that get it.
+- `web3`: the web and the page, with the right `web`. Each box has a browser of its own, which ends with it and sees no files of the
+  computer. No `cookies`, `attach`, uploads or `file:`.
+- `web` opens more than `net`: the browser reaches the internet and the networks of the computer. What the box has read can go out
+  through it, and a profile acts as the user.
+
+## Podman
+
+The one in the box is without root, and its images stay in the home of the box. Its containers have the network of the box, so a
+build downloads only from what `net` names. There are no limits of memory (cgroups) for them and no own network.
 
 ## A virtual machine
 
@@ -148,6 +180,6 @@ that the rest is closed.
 - An open address is a way out for what the box has read, and so is the model.
 - The log has the command lines, with any secret in them. Only the user can read it, and nothing deletes it.
 - The log does not have the files that a program reads. Changes are in git and in the versions of `osmosis`.
-- Only Claude gets its login. Codex and agy do not work in a box yet.
-- There is no podman in a box: that of a koppi is the one of the host.
-- A linked git worktree has its repository elsewhere, so git does not work there.
+- A box has the login of its own agent. The one of Codex is a token for some hours that the box can read, and its talk with the
+  model is encrypted: the log has no `said` and `call` of it.
+- A box of a linked git worktree can write to the whole repository of it, but not to its settings and hooks.

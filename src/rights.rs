@@ -10,12 +10,14 @@
 //! change = ["perkelelabs/site"]      # to write too
 //! repo = ["perkelelabs/site"]       # of GitHub, besides its own
 //! token = ["cloudflare/me"]         # of tokenhub
+//! mail = ["me@example.org"]          # to read with mailbox. "*" is all accounts
+//! web = ["me@example.org"]           # a profile of web3. "none" is a browser without logins
 //! net = ["github.com", "*.crates.io"]
 //! runtime = ["vm"]                  # a virtual machine, not only a container
 //! ```
 
-const KEYS: [&str; 8] = [
-    "pass", "repo", "token", "see", "change", "net", "give", "runtime",
+const KEYS: [&str; 10] = [
+    "pass", "repo", "token", "see", "change", "net", "mail", "web", "give", "runtime",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +29,10 @@ pub struct Rights {
     pub change: Vec<String>,
     pub give: Vec<String>,
     pub net: Vec<String>,
+    /// Accounts of `mailbox`.
+    pub mail: Vec<String>,
+    /// Profiles of `web3`.
+    pub web: Vec<String>,
     /// The last one counts: `podman` or `vm`.
     pub runtime: Vec<String>,
 }
@@ -100,6 +106,8 @@ impl Rights {
             "see" => &mut self.see,
             "change" => &mut self.change,
             "net" => &mut self.net,
+            "mail" => &mut self.mail,
+            "web" => &mut self.web,
             "token" => &mut self.token,
             "repo" => &mut self.repo,
             "runtime" => &mut self.runtime,
@@ -111,6 +119,14 @@ impl Rights {
     pub fn has(&self, name: &str, rest: &str) -> bool {
         let list = match name {
             "pass" => &self.pass,
+            "mail" | "web" => {
+                let list = if name == "mail" {
+                    &self.mail
+                } else {
+                    &self.web
+                };
+                return list.iter().any(|each| each == "*" || each == rest);
+            }
             // `github` is for each account of it.
             "token" => {
                 let provider = rest.split('/').next().unwrap_or_default();
