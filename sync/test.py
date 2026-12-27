@@ -1,5 +1,5 @@
 """Tests of koppi-sync with two computers in two directories: python3 -B sync/test.py"""
-import importlib.machinery, importlib.util, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, unittest
+import contextlib, importlib.machinery, importlib.util, io, json, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, unittest
 
 PROGRAM = str(pathlib.Path(__file__).with_name("koppi-sync"))
 # Holds a conversation open until its input ends.
@@ -147,6 +147,109 @@ class Agy(unittest.TestCase):
             self.a.program.keep(db, "one.db")
         db.close()
         self.assertEqual(len(self.a.versions()), self.a.program.KEPT)
+
+
+class Web3(unittest.TestCase):
+    """With directories in the place of the volumes of podman."""
+    NAME = "web3-profile-me-12345678"
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top)
+        self.a, self.b = Computer(self.top, "a"), Computer(self.top, "b")
+        self.open = set()
+        for computer in (self.a, self.b):
+            volumes = pathlib.Path(computer.home, "volumes")
+            volumes.mkdir()
+
+            def podman(*args, volumes=volumes, computer=computer):
+                match args:
+                    case ("volume", "ls", *_):
+                        return json.dumps([{"Name": v.name, "Mountpoint": f"{v}/_data"} for v in volumes.iterdir()])
+                    case ("volume", "create", name):
+                        (volumes / name / "_data").mkdir(parents=True)
+                        return name
+                    case ("ps", *_):
+                        return "id" if computer in self.open else ""
+            computer.program.podman = podman
+            computer.program.shutil = type("", (), {**vars(shutil), "which": staticmethod(lambda name: name)})
+            computer.profile = volumes / self.NAME / "_data"
+
+    def use(self, computer, text, time):
+        for file in ("Default/Cookies", "Default/Cache/x", "Local State"):
+            path = computer.profile / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            os.utime(path, ns=(time, time))
+
+    def cookies(self, computer):
+        return (computer.profile / "Default/Cookies").read_text()
+
+    def run_all(self):
+        for one, other in ((self.a, self.b), (self.b, self.a), (self.a, self.b)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                one.program.web3()
+            os.makedirs(other.program.WEB3, exist_ok=True)
+            for file in os.listdir(one.program.WEB3):
+                if f"@{os.path.basename(one.home)}." in file:
+                    shutil.copy2(f"{one.program.WEB3}/{file}", other.program.WEB3)
+
+    def kept(self, computer):
+        top = f"{computer.program.VERSIONS}/web3"
+        return os.listdir(top) if os.path.exists(top) else []
+
+    def test_a_profile_goes_there_and_back(self):
+        self.use(self.a, "one", 10**18 + 123456789)
+        self.run_all()
+        self.assertEqual(self.cookies(self.b), "one")
+        self.assertFalse((self.b.profile / "Default/Cache").exists())
+        self.assertEqual(os.listdir(self.a.program.WEB3), [f"{self.NAME}@a.tar"])
+        copy = pathlib.Path(self.a.program.WEB3, f"{self.NAME}@a.tar")
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+        self.use(self.b, "two", 10**18 + 2 * 10**9 + 1)
+        self.run_all()
+        self.assertEqual(self.cookies(self.a), "two")
+        self.assertEqual(self.kept(self.a) + self.kept(self.b), [])
+        before = {p: p.stat().st_mtime_ns for p in pathlib.Path(self.top).rglob("*.tar")}
+        self.run_all()
+        self.assertEqual({p: p.stat().st_mtime_ns for p in pathlib.Path(self.top).rglob("*.tar")}, before)
+
+    def test_an_open_profile_waits(self):
+        self.use(self.a, "one", 10**18)
+        self.run_all()
+        self.use(self.a, "two", 10**18 + 10**9)
+        self.open = {self.a}
+        self.run_all()
+        self.assertEqual(self.cookies(self.b), "one")
+        self.open = {self.b}
+        self.run_all()
+        self.assertEqual(self.cookies(self.b), "one")
+        self.open = set()
+        self.run_all()
+        self.assertEqual(self.cookies(self.b), "two")
+
+    def test_a_browser_that_starts_in_the_last_moment_keeps_its_directory(self):
+        self.use(self.a, "one", 10**18)
+        self.run_all()
+        self.use(self.a, "two", 10**18 + 10**9)
+        inode, exchange = self.b.profile.stat().st_ino, self.b.program.exchange
+
+        def start(a, b):
+            exchange(a, b)
+            self.open = {self.b}
+        self.b.program.exchange = start
+        self.run_all()
+        self.assertEqual((self.cookies(self.b), self.b.profile.stat().st_ino), ("one", inode))
+        self.assertEqual(os.listdir(self.b.profile.parent), ["_data"])
+
+    def test_after_use_on_both_the_newer_one_wins_and_the_other_is_kept(self):
+        self.use(self.a, "one", 10**18)
+        self.run_all()
+        self.use(self.a, "of a", 10**18 + 10**9)
+        self.use(self.b, "of b", 10**18 + 2 * 10**9)
+        self.run_all()
+        self.assertEqual([self.cookies(self.a), self.cookies(self.b)], ["of b", "of b"])
+        self.assertEqual((len(self.kept(self.a)), self.kept(self.b)), (1, []))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,8 @@
+[Unit]
+Description=Give and take the browser profiles of web3
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/env PATH=%h/.local/bin:/usr/local/bin:/usr/bin koppi-sync web3

@@ -83,7 +83,7 @@ Funnel.
   both sides, within seconds. Left out: builds, what git ignores (not `.env`), and old projects
   (`~/.config/osmosis/left-out`; `koppi-sync add <project>` takes one in, and so does a Claude session in it).
   `osmosis status` says what needs a person.
-- `sync/setup.sh`, `sync/koppi-sync`: what osmosis does not know about the agents.
+- `sync/setup.sh`, `sync/koppi-sync`: what osmosis does not know about the agents and the browser profiles of web3.
   The conversations of agy are SQLite databases, so osmosis never touches them: `koppi-sync agy`
   makes whole copies (the backup function of SQLite) when a conversation changes, takes the longer one of two when agy does
   not have it open, and merges the rows of the list of conversations. A replaced one stays in

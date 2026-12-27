@@ -1,0 +1,9 @@
+[Unit]
+Description=Give and take the browser profiles of web3 every two minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
