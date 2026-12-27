@@ -220,6 +220,9 @@ pub fn create(name: &str, container: &str, image: &str, user: &User) -> Vec<Stri
         // For tailscaled of the host. Its own directory is a new one after each restart, and it
         // may come after the koppi.
         "--volume=/run:/run/koppi-host:ro".to_owned(),
+        // USB devices that come and go, such as those that ubik brings. The rights are those of
+        // the user on the host.
+        "--volume=/dev:/run/koppi-dev".to_owned(),
         // Programs come from the recipe, and those of the home can be for another CPU. This
         // directory belongs to the container and goes with it.
         format!("--volume={home}/.local/bin"),
@@ -545,6 +548,7 @@ pub fn check(name: &str, image: &str, user: &User) -> Vec<String> {
         format!("--volume={0}:{0}", user.home),
         format!("--volume=/run/user/{}/podman:/run/koppi-podman", user.uid),
         "--volume=/run:/run/koppi-host:ro".to_owned(),
+        "--volume=/dev:/run/koppi-dev".to_owned(),
         "--network=host".to_owned(),
     ];
     create.retain(|word| !mounts.contains(word));

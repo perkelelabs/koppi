@@ -61,6 +61,9 @@ transport = ["koppi", "connect", "main"]
 - **Services in `~/.config/systemd/user` do not start in a koppi**: they belong to the computer
   whose home it is. Services of a koppi go to `/etc/systemd/user` inside it.
 - `podman` inside is that of the host: containers run next to the koppi, not in it.
+- USB devices of the host are at `/dev/serial/by-id/` and `/dev/bus/usb/`, and all others in `/run/koppi-dev/`.
+  [ubik](https://github.com/perkelelabs/ubik) brings those of your laptop there. For `podman --device` leave out
+  `--group-add keep-groups`: it does not work from a koppi, and is not needed.
 - The koppi has the network of its host: a server on `localhost:3000` is on the host too.
 - A swap ends all programs. Agents continue with their `--resume`. The old container stays as
   `koppi-<name>-old`, as a way back.
