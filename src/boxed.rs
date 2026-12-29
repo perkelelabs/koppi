@@ -438,16 +438,7 @@ pub fn run(words: &[&str]) -> Result<()> {
     let project_text = project.to_string_lossy().into_owned();
     let reach = match reach_of(&home.to_string_lossy(), &project_text) {
         Err(why) if has_choice => {
-            eprintln!("koppi: without a box: {why}");
-            return plain();
-        }
-        // Until `c`, `x` and `a` of the user change too, they have none here.
-        Ok(Reach::Home) if has_choice => {
-            eprintln!("koppi: without a box: this is the whole home");
-            return plain();
-        }
-        Ok(Reach::Projects) if has_choice => {
-            eprintln!("koppi: without a box: this has all projects");
+            eprintln!("koppi: without a koppi: {why}");
             return plain();
         }
         other => other?,

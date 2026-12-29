@@ -84,8 +84,8 @@ can read and change all files there**, in the home also your keys and logins. Ko
 ## As the default
 
 `koppi --default -- <command>` is for scripts that always want a box, such as the `c`, `x` and `a` of the user. It runs the
-command as it is when this is a box already, when `KOPPI_NO_BOX` is set, and in a directory that cannot have a box (the home,
-`~/dev`, or a place outside of the home), which it says. All else that fails is an error: it never leaves a box out in silence.
+command as it is when this is a box already, when `KOPPI_NO_BOX` is set, and in a place outside of the home or a directory of
+settings such as `~/.config`, which it says. All else that fails is an error: it never leaves a box out in silence.
 
 - `--resume <id>` finds a conversation that began outside of a box when it belongs to the project. Those of Codex are in
   `~/.codex/sessions/koppi/<project>`, and those of agy go to the ones outside as the box ends.
