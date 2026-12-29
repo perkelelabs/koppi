@@ -1,5 +1,14 @@
 # How koppi is built
 
+Koppi isolates an agent (docs/box.md). The rest of this text is about the machines, which move to pata.
+
+- **Always a container.** The directory says what is in it: a project, `~/dev` or the whole home. An agent never runs
+  without one just because of the place where it started.
+- **What decides over koppis is never in one**, also not in one with the whole home: a program there could say yes to itself.
+  A mount alone is not enough, because the directory above it can be renamed and another one can take its place, which is the one
+  that koppi outside reads. The directory of a mount cannot be renamed, so each one on the way is a mount too.
+- **An own image**, without users and services, so that koppi needs no machine and no recipe of one.
+
 A koppi is one big Ubuntu container that is used like a computer. It is a recipe plus a home:
 agents live in it, and it is made again from its recipe regularly. KISS: the recipe is a
 Containerfile. No Nix, no traits, no apt traps.

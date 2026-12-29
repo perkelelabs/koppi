@@ -1,8 +1,24 @@
 # koppi
 
-One big Ubuntu container that is used like a computer. Agents and shells live there and not on
-the laptop: pytty and the phone only show them. A koppi is a recipe plus your home, so it can be
-made again at any time and on any host.
+Koppi isolates a program, such as a coding agent, in a container that sees only its project. All else that is yours is closed
+until you say yes.
+
+```sh
+koppi image build             # once: the image with the tools and the agents
+cd ~/dev/shop && koppi -- claude
+koppi list                    # the koppis that run
+koppi asks; koppi allow       # what they ask for
+```
+
+[docs/box.md](docs/box.md) says what a koppi sees, how it asks and what it does not protect, and [docs/image.md](docs/image.md)
+how to add your own programs.
+
+# Machines
+
+Koppi also makes the machine in which all this runs: one big Ubuntu container that is used like a computer. **This part moves to
+pata**, and its commands stay until then. In the rest of this text, "a koppi" is such a machine. Agents and shells live there and
+not on the laptop: pytty and the phone only show them. It is a recipe plus your home, so it can be made again at any time and on
+any host.
 
 ## Parts
 
@@ -67,7 +83,7 @@ transport = ["koppi", "connect", "main"]
 - The koppi has the network of its host: a server on `localhost:3000` is on the host too.
 - A swap ends all programs. Agents continue with their `--resume`. The old container stays as
   `koppi-<name>-old`, as a way back.
-- A koppi is not a wall. A program in it can do what you can do on the host. `koppi box` runs a command, such as an
+- A koppi is not a wall. A program in it can do what you can do on the host. `koppi -- <command>` runs one, such as an
   agent, that sees only its own project ([docs/box.md](docs/box.md)).
 - `ssh <your laptop>` works in a koppi through a connection that the laptop keeps open
   ([docs/way-home.md](docs/way-home.md)).

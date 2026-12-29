@@ -1,4 +1,6 @@
-# The recipe of a koppi
+# The recipe of a machine
+
+This is for the machines of `koppi new`, which move to pata. The image in which agents run is in [image.md](image.md).
 
 A koppi is a recipe plus a home. All that is installed comes from the recipe, and all that is yours
 (projects, conversations, logins, settings) is in the home. So a koppi can be made again at any time,
@@ -66,7 +68,7 @@ Packages are those of the day of the build. `substrate/koppi-rebuild.timer` buil
 `koppi new <name> <host>` builds the recipe there. To build it somewhere else:
 
 ```sh
-koppi image build --arch arm64 my-mac          # a host with podman or docker
+koppi image build --machine --arch arm64 my-mac          # a host with podman or docker
 koppi image send my-arm-host --from my-mac     # podman save, ssh, podman load: no registry
 koppi new main my-arm-host                     # finds the image and does not build
 koppi image export koppi.tar.zst --arch arm64 --from my-mac

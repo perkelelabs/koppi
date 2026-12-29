@@ -40,47 +40,60 @@ const BASE: &[(&str, bool, &[u8])] = base![
     "root/usr/local/lib/koppi/home" true,
 ];
 
+/// The image of koppis themselves, see `koppi image build`.
+const AGENT_BASE: &[(&str, bool, &[u8])] = &[
+    (
+        "Containerfile",
+        false,
+        include_bytes!("../image/koppi.Containerfile"),
+    ),
+    ("pins", false, include_bytes!("../image/pins")),
+    ("fetch", true, include_bytes!("../image/fetch")),
+];
+
 const HELP: &str = "\
-koppi - one big Ubuntu container that is used like a computer
+koppi - isolates an agent in a container that sees only its project
 
 Usage:
-  koppi new <name> [<host>]       make a koppi (host: an ssh target; default: this computer)
-  koppi list                      the koppis, their hosts and states
-  koppi shell <name>              a login shell in the koppi
-  koppi run <name> -- <command>   run a command in the koppi
-  koppi connect <name>            tyttyy serve on stdin and stdout (the transport of pytty)
-  koppi start|stop <name>
-  koppi diff <name>               what the koppi has and its recipe does not
-  koppi rebuild <name>            build the recipe again, check the new koppi, and swap when no
-                                 session works (--swap: always; --no-swap: never)
-  koppi back <name>               the koppi from before the last swap; again: back to the new one
-  koppi rm <name> --yes           remove the container; the home stays
+  koppi [--vm] -- <command>      run a command in a koppi of this directory (--vm: in a virtual
+                                 machine). In ~/dev it sees all projects, and in the home all of it
+  koppi list                     the koppis that run, and the machines
+  koppi kill <koppi>|all         end one
+  koppi asks                     the questions that wait
+  koppi allow                    show each question and answer it
+  koppi allow|deny <number>      answer one (allow --always: write it to koppi.toml)
+  koppi log [<project>] [--follow]
+                                 all that the newest koppi of a project did
+  koppi image build              build the image of koppis, with your own layer in
+                                 ~/.config/koppi/image or KOPPI_IMAGE (docs/image.md)
 
-  koppi image build [--arch <amd64|arm64>] [<host>]
+In a koppi:
+  koppi ask <pass|token|file|run|net|repo|...> [<which>]
+                                 ask the user for one secret, or to run one command outside
+
+A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
+project or in a directory above it (docs/box.md). A koppi cannot change that file.
+Older names that still work: koppi box, koppi boxes.
+
+Machines (these commands move to pata):
+  koppi new <name> [<host>]      make a machine (host: an ssh target; default: this computer)
+  koppi shell <name>             a login shell in it
+  koppi run <name> -- <command>  run a command in it
+  koppi connect <name>           tyttyy serve on stdin and stdout (the transport of pytty)
+  koppi start|stop <name>
+  koppi diff <name>              what the machine has and its recipe does not
+  koppi rebuild <name>           build the recipe again, check the new machine, and swap when no
+                                 session works (--swap: always; --no-swap: never)
+  koppi back <name>              the machine from before the last swap; again: back to the new one
+  koppi rm <name> --yes          remove the container; the home stays
+  koppi image build --machine [--arch <amd64|arm64>] [<host>]
                                  build the recipe for this user, on a host with podman or docker
   koppi image send <host> [--arch <arch>] [--from <host>]
                                  copy the built image to a host, where `koppi new` finds it
   koppi image export <file.tar.zst> [--arch <arch>] [--from <host>]
                                  the files of the image as one archive, and <file>.json
 
-In a koppi:
-  koppi box [-- <command>]        run a command in a container that sees only this project
-                                 (box --vm: in a virtual machine)
-  koppi ask <pass|token|file|run|net|repo|...> [<which>]
-                                 in a box: ask the user for one secret, or to run
-                                 one command outside of the box
-  koppi asks                      the questions that wait
-  koppi allow                     show each question and answer it
-  koppi allow|deny <number>       answer one (allow --always: write it to koppi.toml)
-  koppi boxes                     the boxes that run
-  koppi kill <box>|all            end one
-  koppi log [<project>] [--follow]
-                                 all that the newest box of a project did
-
-A box has its project and the web. What else it gets without a question is in koppi.toml, in the
-project or in a directory above it (docs/box.md). A box cannot change that file.
-
-The recipe is the base in koppi and your own layer on it: the directory (or link)
+The recipe of a machine is the base in koppi and your own layer on it: the directory (or link)
 ~/.config/koppi/recipe, or KOPPI_RECIPE. See docs/recipe.md.
 ";
 
@@ -121,6 +134,7 @@ fn run(words: &[&str]) -> Result<()> {
             quiet(&host, &args(&["podman", verb, &container(name)]))
         }
         ["box", rest @ ..] => boxed::run(rest),
+        ["--" | "--vm" | "--podman" | "--default", ..] => boxed::run(words),
         ["box-answers", pid, project, model, own, log] => {
             boxed::answers(pid, project, model, own, log)
         }
@@ -158,7 +172,12 @@ fn run(words: &[&str]) -> Result<()> {
             rebuild(name, Swap::Never)
         }
         ["back", name] => back(name),
-        ["image", verb @ ("build" | "send" | "export"), rest @ ..] => image(verb, rest),
+        ["image", "build"] => own_image(),
+        ["image", "build", "--machine", rest @ ..] => image("build", rest),
+        ["image", "build", ..] => {
+            Err("the recipe of a machine is built with: koppi image build --machine".into())
+        }
+        ["image", verb @ ("send" | "export"), rest @ ..] => image(verb, rest),
         ["rm", name, "--yes"] => remove(name),
         ["rm", _] => Err("this ends all programs of the koppi: add --yes".into()),
         _ => Err(format!("I do not understand this\n\n{HELP}")),
@@ -241,7 +260,7 @@ fn write_registry(change: impl FnOnce(&mut Registry)) -> Result<()> {
 
 fn host_of(name: &str) -> Result<String> {
     let host = registry()?.host(name).map(str::to_owned);
-    host.ok_or_else(|| format!("no koppi has the name {name}: see `koppi list`"))
+    host.ok_or_else(|| format!("no machine has the name {name}: see `koppi list`"))
 }
 
 fn user_of(host: &str) -> Result<User> {
@@ -304,11 +323,16 @@ struct Recipe {
 
 impl Recipe {
     fn read() -> Result<Self> {
-        let set = std::env::var_os("KOPPI_RECIPE").filter(|dir| !dir.is_empty());
+        Self::at("KOPPI_RECIPE", ".config/koppi/recipe", BASE)
+    }
+
+    /// The layer of the user is in the directory that the variable `set` names, or in `usual` of the home.
+    fn at(set: &str, usual: &str, base: &[(&str, bool, &[u8])]) -> Result<Self> {
+        let set = std::env::var_os(set).filter(|dir| !dir.is_empty());
         let own = match set {
             Some(dir) => Some(PathBuf::from(dir)),
             None => std::env::var_os("HOME")
-                .map(|home| Path::new(&home).join(".config/koppi/recipe"))
+                .map(|home| Path::new(&home).join(usual))
                 .filter(|dir| dir.exists()),
         };
         if let Some(dir) = own
@@ -318,7 +342,7 @@ impl Recipe {
             return Err(format!("no Containerfile in the recipe {}", dir.display()));
         }
         Ok(Self {
-            base: plan::tar(BASE),
+            base: plan::tar(base),
             own,
         })
     }
@@ -517,6 +541,35 @@ fn say_what_ends(sessions: &[Session], now: bool) {
 
 // --- images ---
 
+/// The image of koppis, for this computer. The one before stays when the build fails, and koppis that run keep theirs.
+fn own_image() -> Result<()> {
+    let recipe = Recipe::at("KOPPI_IMAGE", ".config/koppi/image", AGENT_BASE)?;
+    let own = recipe.own_layer()?;
+    let user = user_of(LOCAL)?;
+    let arch = arch_of(LOCAL)?;
+    let hash = plan::hash(&[&recipe.base, own.as_deref().unwrap_or_default()]);
+    let day = output(LOCAL, &args(&["date", "-u", "+%F"]))?;
+    let build = Build {
+        user: &user,
+        arch,
+        hash: &hash,
+        day: &day,
+    };
+    let (base, image) = (plan::agent_base(arch), plan::agent_image(arch));
+    step("building the base of the image");
+    feed(LOCAL, &plan::build(&base, None, &build), &recipe.base)?;
+    if let Some(own) = &own {
+        step("building your own layer");
+        feed(LOCAL, &plan::build(&image, Some(&base), &build), own)?;
+    } else {
+        step("there is no layer of your own (docs/image.md): the image is the base");
+        quiet(LOCAL, &plan::tag(&base, &image))?;
+    }
+    let _ = quiet(LOCAL, &plan::prune());
+    println!("{image}");
+    Ok(())
+}
+
 fn image(verb: &str, words: &[&str]) -> Result<()> {
     let (mut arch, mut from, mut place) = (None, None, None);
     let mut words = words.iter();
@@ -557,7 +610,7 @@ fn image(verb: &str, words: &[&str]) -> Result<()> {
             let hash = image.hash(&user_of(LOCAL)?, own.as_deref());
             let image = plan::recipe_image("recipe", arch, &hash);
             quiet(on, &plan::has_image(&image))
-                .map_err(|_| format!("{on} has no {image}: koppi image build"))?;
+                .map_err(|_| format!("{on} has no {image}: koppi image build --machine"))?;
             let source = on_host(on, false, &plan::save(&image));
             let mut source_child = command(&source)
                 .stdin(Stdio::null())
@@ -630,12 +683,22 @@ fn wait_for_user_session(name: &str, host: &str, user: &User) -> Result<()> {
 }
 
 fn list() -> Result<()> {
+    println!("koppis:");
+    match boxed::running() {
+        Ok(all) if all.is_empty() => println!("  none runs"),
+        Ok(all) => all.iter().for_each(|line| println!("  {line}")),
+        Err(why) => println!("  {why}"),
+    }
     let registry = registry()?;
+    if registry.iter().next().is_none() {
+        return Ok(());
+    }
+    println!("\nmachines (their commands move to pata):");
     for (name, host) in registry.iter() {
         let format = "--format={{.State.Status}}";
         let line = args(&["podman", "inspect", format, &container(name)]);
         let state = output(host, &line).unwrap_or_else(|_| "unreachable".into());
-        println!("{name}\t{host}\t{state}");
+        println!("  {name}\t{host}\t{state}");
     }
     Ok(())
 }

@@ -104,6 +104,23 @@ pub fn newest_image(arch: &str) -> String {
     format!("localhost/koppi/recipe:{arch}")
 }
 
+/// The image of `koppi image build`, in which koppis run. It is not one of a machine.
+pub fn agent_image(arch: &str) -> String {
+    format!("localhost/koppi/agent:{arch}")
+}
+
+/// The part of [`agent_image`] that koppi brings.
+pub fn agent_base(arch: &str) -> String {
+    format!("localhost/koppi/agent-base:{arch}")
+}
+
+/// Removes the images that lost their name in a build, unless a container has them.
+pub fn prune() -> Vec<String> {
+    shell(format!(
+        "{ENGINE}\n\"$engine\" image prune --force --filter label=koppi.recipe"
+    ))
+}
+
 pub fn hash(parts: &[&[u8]]) -> String {
     let fnv = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
     // The length keeps the border between two parts.

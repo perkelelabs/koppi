@@ -1,12 +1,24 @@
-# A box: an agent that sees only its own project
+# A koppi: an agent that sees only its own project
 
-A koppi is not a wall: a program in it can read all projects and use all logins. `koppi box` runs one command, such as an
-agent, in a small container of its own. The web is open, and
+`koppi -- <command>` runs one command, such as an agent, in a small container of its own. This text also calls it a box, and
+`koppi box -- <command>` is the older name of the command. The web is open, and
 all that is yours is closed until you say yes. It starts in about a second.
 
 ```sh
-cd ~/dev/shop && koppi box -- claude
+cd ~/dev/shop && koppi -- claude
 ```
+
+The directory where it starts says what it sees. It is a container in each case:
+
+| Started in | Sees |
+|---|---|
+| a project, such as `~/dev/shop` | the project, and what its `koppi.toml` names |
+| `~/dev` | all projects, to read and write |
+| `~` | the whole home, to read and write |
+| a directory with settings such as `~/.config`, or one outside of the home | it does not start |
+
+Its host name is the machine and the path, such as `x-dev-shop`, and `KOPPI` is set in it (`KOPPI_BOX` is the older name).
+The rest of this text is about a project. [The image](image.md) is the same for all.
 
 | In the box | |
 |---|---|
@@ -46,7 +58,7 @@ vm = true                                   # a virtual machine, see below
   add up. For `internet` and `vm` the nearest file wins.
 - The box sees the file and cannot change it.
 - A file that koppi did not write counts only after you saw it, such as one that came with a repository or that you changed by
-  hand: the next `koppi box` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false` and
+  hand: the next `koppi` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false` and
   `vm = true` work at once. What you said yes to is in `~/.local/state/koppi/approved`.
 - "Always" as the answer to a question writes the line, without another question.
 - git does not show the file: koppi adds it to `.git/info/exclude`. It can have names of secrets, so think before you add it with
@@ -54,9 +66,24 @@ vm = true                                   # a virtual machine, see below
 - `read`, `write` and `vm` work from the next start, all others at once. A mistake in the file is an error, and the box does
   not start.
 
+## All projects, or the whole home
+
+A koppi of `~/dev` or the home has the same programs, web, questions and log as another one, but it **does not protect your
+files**, and says so at the start. One of the home reads your keys and logins.
+
+- Not in it, also not to read: the answers, the log and the sockets of koppi (`~/.local/state/koppi`), and the terminals of `tyttyy`,
+  where a program could type `koppi allow`. `~/.config/koppi` is there to read. The directories on the way to them cannot be
+  renamed.
+- `~/.local/bin` leads to the programs of the image. Those of the computer are neither seen nor changed.
+- A socket in the home that a program outside listens on when the koppi starts is closed. One that comes later is not.
+- "Always" does not work there: a line in `~/dev/koppi.toml` is for all projects, so only you write it.
+- It has no repository of its own, so `git push` asks: `koppi ask repo <owner>/<name>`.
+- What it changes can run outside later, with all rights: `.zshrc`, a systemd unit, a git hook, a script. This cannot be closed
+  while the home is there to write.
+
 ## As the default
 
-`koppi box --default -- <command>` is for scripts that always want a box, such as the `c`, `x` and `a` of the user. It runs the
+`koppi --default -- <command>` is for scripts that always want a box, such as the `c`, `x` and `a` of the user. It runs the
 command as it is when this is a box already, when `KOPPI_NO_BOX` is set, and in a directory that cannot have a box (the home,
 `~/dev`, or a place outside of the home), which it says. All else that fails is an error: it never leaves a box out in silence.
 
@@ -91,7 +118,7 @@ build downloads only from what the box may reach. There are no limits of memory 
 ## A virtual machine
 
 A container has the kernel of the host, and a hole in that kernel is a way out. For code that nobody knows, a box can be a
-virtual machine with a kernel of its own: `vm = true` in `koppi.toml`, or once `koppi box --vm -- claude` (`--podman` for the
+virtual machine with a kernel of its own: `vm = true` in `koppi.toml`, or once `koppi --vm -- claude` (`--podman` for the
 other way). All else is the same: `/w`, `/p`, the rights, the questions, the log and the limits.
 
 ```sh
@@ -146,7 +173,7 @@ the phone, and its bar shows and gives rights.
 
 ### For another program
 
-The command that `koppi box` runs outside has `TYTTYY_CONTROL=<path>` in its environment, the Unix socket of this one box. It takes
+The command that `koppi` runs outside has `TYTTYY_CONTROL=<path>` in its environment, the Unix socket of this one box. It takes
 one line of JSON and gives one back. `tyttyy` 1.7 carries the lines from another machine.
 
 | `do` | Has | Answer |
@@ -173,8 +200,8 @@ outside, so the box cannot change it.
 
 ```sh
 koppi log [<project>] [--follow]
-koppi boxes
-koppi kill <box>|all
+koppi list
+koppi kill <koppi>|all
 ```
 
 | Event | |
