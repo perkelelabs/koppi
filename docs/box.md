@@ -92,6 +92,9 @@ vm/build.sh              # once, in the koppi: libkrun and its kernel -> ~/.loca
 - Root in the machine has no more capabilities than in a container and cannot change `/proc/sys` or `/sys`, so that the log stays
   complete. Even without the log, the limits and logins are outside.
 
+On a computer with a systemd session, a box runs in `app.slice` and not in `user.slice`, where podman puts containers: when
+builds fill the processors, a machine there needs 45 seconds to open, and in `app.slice` two.
+
 It is [libkrun](https://github.com/containers/libkrun) 2, which podman and others use too. Compared with Firecracker it shares
 directories, needs no image of a disk and no network of the host.
 

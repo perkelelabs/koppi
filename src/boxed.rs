@@ -188,6 +188,18 @@ pub fn podman(
     out
 }
 
+/// Systemd puts containers into `user.slice`, with the builds in the background, and a desktop can give that
+/// slice very little of the processors. A box is a program that the user waits for: a virtual machine wakes
+/// up thousands of times before it is open, and behind the builds that took 45 seconds and not two. So it goes to
+/// the applications, with less weight than one of them. A podman of another computer has no desktop.
+fn slice(is_remote: bool, runtime: Option<&Path>) -> &'static [&'static str] {
+    let has_systemd = runtime.is_some_and(|dir| dir.join("systemd/private").exists());
+    if is_remote || !has_systemd {
+        return &[];
+    }
+    &["--cgroup-parent=app.slice", "--cpu-shares=205"]
+}
+
 /// The environment variables that go into a box. Others can be a secret or lead to something
 /// outside.
 pub fn is_shown(name: &str) -> bool {
@@ -656,6 +668,12 @@ fn start(
         .env("CLAUDE_CONFIG_DIR", &view)
         .env("TYTTYY_CONTROL", run.join(CONTROL))
         .args(podman(&container, &project_text, ids, tty, &env, &mounts))
+        .args(slice(
+            std::env::var_os("CONTAINER_HOST").is_some(),
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .as_deref()
+                .map(Path::new),
+        ))
         .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
         .arg(image()?)
         .args(machine.iter().flat_map(Machine::command))
@@ -2212,6 +2230,18 @@ fn add_right(file: &Path, directory: &str, key: &str, value: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_does_not_wait_behind_the_builds() {
+        let dir = std::env::temp_dir().join(format!("koppi-slice-{}", std::process::id()));
+        fs::create_dir_all(dir.join("systemd")).unwrap();
+        assert!(slice(false, None).is_empty());
+        assert!(slice(false, Some(&dir)).is_empty());
+        fs::write(dir.join("systemd/private"), "").unwrap();
+        assert_eq!(slice(false, Some(&dir))[0], "--cgroup-parent=app.slice");
+        assert!(slice(true, Some(&dir)).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_box_names_all_that_it_shows() {
