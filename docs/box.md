@@ -17,6 +17,7 @@ cd ~/dev/shop && koppi box -- claude
 | The model of Claude, Codex or agy, through `tokenhub run` | yes |
 | `podman` | an own one, with the network of the box |
 | `mailbox`, `web3` | what the rights name, see below |
+| The images of the clipboard, with `wl-paste` | yes, to paste a screenshot. No text |
 | `git` with the GitHub repository of the project | yes, without a login in the box |
 | All else: network, tailnet, `pass`, tokens, SSH, the podman of the computer, other sessions | no |
 
@@ -66,6 +67,12 @@ answer: no path of the box is used outside.
   computer. No `cookies`, `attach`, uploads or `file:`.
 - `web` opens more than `net`: the browser reaches the internet and the networks of the computer. What the box has read can go out
   through it, and a profile acts as the user.
+
+## The clipboard
+
+The terminal pastes text into a box by itself. An image is another thing: the agent takes it from the clipboard with `wl-paste`,
+which in a box is a request to the one outside. It gives only images, never text, which could be a copied password. A program in
+the box can ask at any time, not only when the user pastes, so each image that a box gets is in the log as `clipboard`.
 
 ## Podman
 
@@ -157,6 +164,7 @@ koppi kill <box>|all
 | `exec` | each program that starts, with its arguments, directory, and whether it is root |
 | `said`, `call` | what the model says and which tools it calls, from its own answers |
 | `connect`, `git`, `refused` | addresses and repositories |
+| `clipboard` | an image of the clipboard, or the list of its types, that the box got |
 | `question`, `secret` | what the box asked for and got. Not the secret itself |
 | `start`, `end`, `stopped` | |
 

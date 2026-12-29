@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::audit::{self, Log, Stops};
 use crate::http::Head;
 use crate::rights::{self, Rights};
-use crate::{entry, git, net, tools};
+use crate::{clipboard, entry, git, net, tools};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -54,6 +54,8 @@ exec koppi ask token "$which"
 "#;
 /// `mailbox` and `web3` run outside: see `tools`.
 const BROKER: &str = "#!/bin/sh\nexec koppi box-tool \"${0##*/}\" \"$@\"\n";
+/// The images of the clipboard: see `clipboard`.
+const WL_PASTE: &str = "#!/bin/sh\nexec koppi box-clipboard \"$@\"\n";
 const AGENTLEMAN: &str = r#"#!/bin/sh
 [ "$1" = launch ] && { shift 2; exec "$@"; }
 exec koppi box-tool agentleman "$@"
@@ -445,6 +447,7 @@ fn start(
         ("tokenhub", TOKENHUB),
         ("mailbox", BROKER),
         ("web3", BROKER),
+        ("wl-paste", WL_PASTE),
         ("agentleman", AGENTLEMAN),
     ] {
         let file = tools.join(name);
@@ -1506,6 +1509,16 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
                 all.log.event("refused", json!({ "tool": why }));
                 no(stream, why)
             }
+        },
+        ("clipboard", what) => match clipboard::read(what) {
+            Ok(data) => {
+                all.log
+                    .event("clipboard", json!({ "what": what, "size": data.len() }));
+                stream.write_all(b"y").ok()?;
+                stream.write_all(&data).ok()
+            }
+            // An agent also looks when there is none: this is no try to get out.
+            Err(why) => no(stream, why),
         },
         ("connect", name) => match reach(all, name) {
             Ok(tcp) => {

@@ -3,6 +3,7 @@
 
 mod audit;
 mod boxed;
+mod clipboard;
 mod entry;
 mod git;
 mod http;
@@ -135,6 +136,7 @@ fn run(words: &[&str]) -> Result<()> {
         ["box-tool", program, args @ ..] => {
             boxed::use_tool(program, args).map(|code| std::process::exit(code))
         }
+        ["box-clipboard", args @ ..] => clipboard::paste(args),
         ["ask", rest @ ..] if !rest.is_empty() => boxed::ask(rest),
         ["asks"] => boxed::asks(),
         ["allow", number] => boxed::say(number, true, false),
