@@ -1,6 +1,7 @@
 //! `koppi box`: a command in a container of its own that sees one project, and `koppi ask`,
 //! with which it gets one secret at a time when the user says yes outside. See docs/box.md.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::TcpStream;
@@ -24,12 +25,10 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Where a box has the socket for its questions.
 pub const ASK: &str = "/run/koppi/ask";
-/// The settings go with the rules of the agents: they have versions and are on each computer. A box
-/// can only read them.
-const SETTINGS: &str = "dev/agents/koppi";
-const RIGHTS_FILE: &str = "dev/agents/koppi/rights";
-const GIVES_FILE: &str = "dev/agents/koppi/gives";
-const STOPS_FILE: &str = "dev/agents/koppi/stops";
+/// The settings: `rights`, `gives` and `stops`. No box sees them.
+const SETTINGS: &str = ".config/koppi";
+/// Where they were before. Each file that is not in the new place is still read here.
+const OLD_SETTINGS: &str = "dev/agents/koppi";
 /// The programs of a box that stand in for those outside.
 const TOOLS: &str = "/run/koppi/bin";
 /// Of a box, below its own directory: where the user gives it more.
@@ -65,7 +64,7 @@ const LONGEST: u64 = 1 << 20;
 /// A question that nobody answered.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
 
-/// What a box can ask for besides tokens, when ~/dev/agents/koppi/gives does not say more.
+/// What a box can ask for besides tokens, when ~/.config/koppi/gives does not say more.
 const GIVES: &str = "pass = pass show -- {}
 ";
 
@@ -317,6 +316,17 @@ fn home() -> Result<PathBuf> {
     std::env::home_dir().ok_or_else(|| "there is no home".into())
 }
 
+/// A file of the settings, in the new place unless only the old one has it.
+fn setting(home: &Path, name: &str) -> PathBuf {
+    let new = home.join(SETTINGS).join(name);
+    let old = home.join(OLD_SETTINGS).join(name);
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
 /// The questions of all boxes: only outside of them. In the home, because podman runs on the host
 /// of the koppi, which has the same home and not the same /run.
 fn questions() -> Result<PathBuf> {
@@ -493,10 +503,10 @@ fn start(
         Mount::new(&socket, ASK, true),
         Mount::new(project, &project_text, true),
     ];
-    let settings = home.join(SETTINGS);
-    fs::create_dir_all(&settings).map_err(|err| format!("{}: {err}", settings.display()))?;
-    // Or an agent could give itself rights. A mount cannot be moved away.
+    // Or an agent could give itself rights in the old place. A mount cannot be moved away.
     if project == home.join("dev/agents") {
+        let settings = home.join(OLD_SETTINGS);
+        fs::create_dir_all(&settings).map_err(|err| format!("{}: {err}", settings.display()))?;
         mounts.push(Mount::new(
             &settings,
             &format!("{project_text}/koppi"),
@@ -544,6 +554,9 @@ fn start(
             }
         }
         if name == "agents" && writes {
+            let settings = home.join(OLD_SETTINGS);
+            fs::create_dir_all(&settings)
+                .map_err(|err| format!("{}: {err}", settings.display()))?;
             mounts.push(Mount::new(&settings, &format!("{to}/koppi"), false));
         }
         if writes {
@@ -621,7 +634,7 @@ fn start(
         "PATH",
         &format!("{TOOLS}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
     );
-    // It would ask closed addresses all the time.
+    // Not needed, and with a closed web it would ask closed addresses all the time.
     set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     set(
         "KOPPI_BOX",
@@ -1293,7 +1306,7 @@ pub fn ports(model: &str) -> Result<()> {
 
 /// The file is read for each question, so that a new right works at once.
 fn rights_of(home: &Path, project: &str) -> Result<Rights> {
-    let file = home.join(RIGHTS_FILE);
+    let file = setting(home, "rights");
     let text = match fs::read_to_string(&file) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Rights::default()),
         other => other.map_err(|err| format!("{}: {err}", file.display()))?,
@@ -1354,6 +1367,8 @@ struct Outside {
     tools: AtomicU32,
     /// What the user gave to this box only.
     extra: Mutex<Rights>,
+    /// The questions that wait for the user, or for one that takes the answer.
+    asked: Mutex<HashMap<String, Arc<Asked>>>,
 }
 
 impl Outside {
@@ -1371,7 +1386,7 @@ impl Outside {
             let home = home()?;
             let directory = below_dev(&home, &self.project);
             let directory = directory.ok_or("only a project in ~/dev can have rights")?;
-            return add_right(&home.join(RIGHTS_FILE), &directory, key, value);
+            return add_right(&setting(&home, "rights"), &directory, key, value);
         }
         let mut extra = self.extra.lock().map_err(|_| "the rights are broken")?;
         extra.push(key, value)
@@ -1379,7 +1394,7 @@ impl Outside {
 }
 
 fn stops(home: &Path) -> Result<Stops> {
-    match fs::read_to_string(home.join(STOPS_FILE)) {
+    match fs::read_to_string(setting(home, "stops")) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Stops::default()),
         other => Stops::of(&other.map_err(|err| format!("stops: {err}"))?),
     }
@@ -1423,6 +1438,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         has_browser: AtomicBool::new(false),
         tools: AtomicU32::new(0),
         extra: Mutex::default(),
+        asked: Mutex::default(),
     });
     let control = UnixListener::bind(all.run.join(CONTROL)).map_err(|err| err.to_string())?;
     {
@@ -1445,6 +1461,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
             show_session(&all.run, pid);
+            forget_questions(&all, Asked::is_old);
             if let Ok(home) = home() {
                 copy_logins(&home, &all.run);
             }
@@ -1457,6 +1474,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+    forget_questions(&all, |_| true);
     // The terminal closed, but the container of podman goes on by itself.
     let _ = Command::new("podman")
         .args(["rm", "--force", "--ignore", "--time=2", &all.container])
@@ -1770,7 +1788,8 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
 /// A right that the user writes by hand.
 fn check_right(key: &str, value: &str) -> Result<()> {
     let fine = match key {
-        "net" => value == "*" || net::target(value.trim_start_matches("*.")).is_some(),
+        "net" => is_rule(value),
+        "file" => check_path(value).is_ok(),
         "repo" => git::repository(value).is_some(),
         "token" => lease(value).map(|_| true)?,
         "mail" | "web" => value == "*" || check_name(value).is_ok(),
@@ -1784,6 +1803,65 @@ fn check_right(key: &str, value: &str) -> Result<()> {
         "see" | "change" => "this is no project below ~/dev".into(),
         _ => "this cannot be given".into(),
     })
+}
+
+/// An address, all below one, or `*`.
+fn is_rule(text: &str) -> bool {
+    text == "*" || net::target(text.strip_prefix("*.").unwrap_or(text)).is_some()
+}
+
+/// The full path of a file, in the one way that the user can read well.
+fn check_path(path: &str) -> Result<()> {
+    check_name(path)?;
+    let mut parts = path.split('/');
+    let is_full = parts.next() == Some("");
+    let fine = |part: &str| !part.is_empty() && part != ".";
+    (is_full && parts.all(fine))
+        .then_some(())
+        .ok_or_else(|| "a file is named by its full path, such as /home/me/key".into())
+}
+
+/// The file that the user said yes to, and not one that a link of the box leads to.
+fn read_file(path: &str) -> Result<Vec<u8>> {
+    use std::os::fd::AsRawFd;
+    let failed = |err: std::io::Error| format!("{path}: {err}");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(failed)?;
+    let real = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(failed)?;
+    if real != Path::new(path) {
+        return Err(format!(
+            "{path} is a link to another place: ask for that one"
+        ));
+    }
+    let data = file.metadata().map_err(failed)?;
+    if !data.is_file() || data.len() > LONGEST {
+        return Err(format!("{path} is not a file of at most 1 MB"));
+    }
+    let mut out = Vec::new();
+    file.take(LONGEST).read_to_end(&mut out).map_err(failed)?;
+    Ok(out)
+}
+
+/// A command of the box on the computer of the user, who read and allowed all of this line. Gives what it
+/// said, and an error has that too.
+fn run_outside(project: &Path, line: &str) -> Result<Vec<u8>> {
+    let out = Command::new("sh")
+        .args(["-c", &format!("exec 2>&1\n{line}")])
+        .current_dir(project)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("sh: {err}"))?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    // The box reads 1000 bytes of an error: the end says why.
+    let text = String::from_utf8_lossy(&out.stdout);
+    let skip = text.chars().count().saturating_sub(200);
+    let end: String = text.chars().skip(skip).collect();
+    Err(format!("{}: {end}", out.status))
 }
 
 fn own_questions(all: &Outside) -> Vec<Value> {
@@ -1897,10 +1975,7 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
     let name = &wish.repository;
     let login = repositories(&home, &all.project, &rights).contains(name);
     // Others can be read as anybody can, if the internet is open that far.
-    let is_open = rights
-        .net
-        .iter()
-        .any(|rule| net::opens(rule, "github.com", 443));
+    let is_open = rights.reaches("github.com", 443);
     if !login && (wish.is_push || !is_open) {
         let why = format!("{name} is closed. To ask the user: koppi ask repo {name}");
         return refused(&mut stream, &why);
@@ -1925,7 +2000,7 @@ fn reach(all: &Outside, name: &str) -> Result<TcpStream> {
     let (host, port) = net::target(name).ok_or("this is no address")?;
     let rights = all.rights()?;
     let is_model = all.is_codex && port == 443 && CODEX_HOSTS.contains(&host.as_str());
-    if !is_model && !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
+    if !is_model && !rights.reaches(&host, port) {
         let port = if port == 443 {
             String::new()
         } else {
@@ -1957,14 +2032,17 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     let home = home()?;
     if name == "net" {
         // A yes opens the place for this box, or for the directory.
-        let (host, port) = net::target(rest).ok_or("this is no address")?;
+        if !is_rule(rest) {
+            return Err("this is no address".into());
+        }
         let rights = all.rights()?;
-        if !rights.net.iter().any(|rule| net::opens(rule, &host, port)) {
+        let is_open = net::target(rest).is_some_and(|(host, port)| rights.reaches(&host, port));
+        if !is_open && !rights.net.iter().any(|rule| rule == rest) {
             wait_for_yes(stream, all, name, rest)?;
             // With `always` it is in the file now.
             all.give("net", rest, false)?;
         }
-        return Ok(format!("{host} is open\n").into_bytes());
+        return Ok(format!("{rest} is open\n").into_bytes());
     }
     let rights = all.rights()?;
     if name == "repo" {
@@ -1975,13 +2053,27 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
         }
         return Ok(format!("{repository} is open\n").into_bytes());
     }
+    if name == "file" {
+        check_path(rest)?;
+        if !rights.has(name, rest) {
+            wait_for_yes(stream, all, name, rest)?;
+        }
+        return read_file(rest);
+    }
+    if name == "run" {
+        if rest.is_empty() {
+            return Err("which command?".into());
+        }
+        // Never a right: the box can change the files of the project that a command uses.
+        wait_for_yes(stream, all, name, rest)?;
+        all.log.event("outside", json!({ "command": rest }));
+        return run_outside(Path::new(&all.project), rest);
+    }
     let account = rights.account(rest);
     let (rest, command) = if name == "token" {
         (account.as_str(), lease(&account)?)
     } else {
-        let own = fs::read_to_string(home.join(GIVES_FILE)).unwrap_or_default();
-        // The lines of the user win.
-        (rest, give(&format!("{GIVES}{own}"), name, rest)?)
+        (rest, give(&gives()?, name, rest)?)
     };
     if !rights.has(name, rest) {
         wait_for_yes(stream, all, name, rest)?;
@@ -1997,54 +2089,130 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     Ok(out.stdout)
 }
 
+/// Until the user said yes. The question stays when the one that asked is gone, such as after a `timeout`:
+/// the next one that asks for the same gets the answer.
 fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) -> Result<()> {
-    let (number, file) = new_question(
-        &all.dir,
-        &format!("{name} {rest}\n{}\n{}\n", all.project, all.container),
-    )?;
-    let dir = &all.dir;
-    let (yes, no) = (
-        dir.join(format!("{number}.yes")),
-        dir.join(format!("{number}.no")),
-    );
-    let start = Instant::now();
-    let said = loop {
+    // A mail or a change of the calendar is done by the one that asks: without it there is nothing to allow.
+    let is_kept = name != "do";
+    let text = format!("{name} {rest}");
+    let asked = if is_kept {
+        let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
+        match questions.get(&text).filter(|asked| !asked.is_old()) {
+            Some(asked) => asked.clone(),
+            None => {
+                let asked = Arc::new(Asked::new(all, &text)?);
+                questions.insert(text.clone(), asked.clone());
+                asked
+            }
+        }
+    } else {
+        Arc::new(Asked::new(all, &text)?)
+    };
+    let mut said = asked.said();
+    if said.is_none() {
+        // The loop sees when nobody is there.
+        let _ = stream.write_all(format!("?{}\n", asked.number).as_bytes());
+    }
+    while said.is_none() {
         // Also tells whether the one that asked is still there.
-        if stream
-            .write_all(if start.elapsed().as_secs() == 0 {
-                b""
-            } else {
-                b"."
-            })
-            .is_err()
-        {
-            break Err("nobody waits for this any more".to_owned());
-        }
-        if yes.exists() {
-            break Ok(());
-        }
-        if no.exists() {
-            break Err("the user said no".to_owned());
-        }
-        if start.elapsed() > PATIENCE {
-            break Err("nobody answered".to_owned());
-        }
-        if start.elapsed().as_millis() < 100 {
-            let line = format!("?{number}\n");
-            stream
-                .write_all(line.as_bytes())
-                .map_err(|err| err.to_string())?;
-            std::thread::sleep(Duration::from_millis(100));
+        if stream.write_all(b".").is_err() {
+            if !is_kept {
+                asked.forget();
+            }
+            return Err("nobody waits for this any more".into());
         }
         std::thread::sleep(Duration::from_millis(200));
-    };
-    for file in [&file, &yes, &no] {
-        let _ = fs::remove_file(file);
+        said = asked.said();
     }
-    said
+    if is_kept {
+        let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
+        // One yes is for one answer: another one could have taken it.
+        if questions
+            .get(&text)
+            .is_some_and(|own| Arc::ptr_eq(own, &asked))
+        {
+            questions.remove(&text);
+        }
+    }
+    asked.forget();
+    match said {
+        // A right is for the whole box, a secret for one command.
+        Some(true)
+            if !["net", "repo", "mail", "web"].contains(&name)
+                && asked.used.swap(true, Ordering::Relaxed) =>
+        {
+            Err("another command got the answer: ask again".into())
+        }
+        Some(true) => Ok(()),
+        _ if asked.start.elapsed() > PATIENCE => Err("nobody answered".into()),
+        _ => Err("the user said no".into()),
+    }
 }
 
-fn new_question(dir: &Path, text: &str) -> Result<(u32, PathBuf)> {
+/// A question to the user. Its files are the question and the answer.
+struct Asked {
+    number: u32,
+    dir: PathBuf,
+    start: Instant,
+    /// Stays when the files are gone: more than one command can wait.
+    answer: Mutex<Option<bool>>,
+    /// Whether somebody has the yes.
+    used: AtomicBool,
+}
+
+impl Asked {
+    fn new(all: &Outside, text: &str) -> Result<Self> {
+        let text = format!("{text}\n{}\n{}\n", all.project, all.container);
+        Ok(Self {
+            number: new_question(&all.dir, &text)?,
+            dir: all.dir.clone(),
+            start: Instant::now(),
+            answer: Mutex::default(),
+            used: AtomicBool::new(false),
+        })
+    }
+
+    fn file(&self, end: &str) -> PathBuf {
+        self.dir.join(format!("{}.{end}", self.number))
+    }
+
+    /// The answer, if there is one. After a long time it is no.
+    fn said(&self) -> Option<bool> {
+        let mut answer = self.answer.lock().ok()?;
+        if answer.is_none() {
+            if self.is_old() || self.file("no").exists() {
+                *answer = Some(false);
+            } else if self.file("yes").exists() {
+                *answer = Some(true);
+            }
+        }
+        *answer
+    }
+
+    fn is_old(&self) -> bool {
+        self.start.elapsed() > PATIENCE
+    }
+
+    fn forget(&self) {
+        for end in ["ask", "yes", "no"] {
+            let _ = fs::remove_file(self.file(end));
+        }
+    }
+}
+
+fn forget_questions(all: &Outside, which: impl Fn(&Asked) -> bool) {
+    if let Ok(mut questions) = all.asked.lock() {
+        questions.retain(|_, asked| {
+            let goes = which(asked);
+            if goes {
+                asked.forget();
+            }
+            !goes
+        });
+    }
+}
+
+fn new_question(dir: &Path, text: &str) -> Result<u32> {
     for number in 1..1000 {
         let path = dir.join(format!("{number}.ask"));
         let file = fs::OpenOptions::new()
@@ -2059,7 +2227,7 @@ fn new_question(dir: &Path, text: &str) -> Result<(u32, PathBuf)> {
             }
             file.write_all(text.as_bytes())
                 .map_err(|err| err.to_string())?;
-            return Ok((number, path));
+            return Ok(number);
         }
     }
     Err("there are too many questions".into())
@@ -2092,7 +2260,10 @@ pub fn wait(stream: &mut impl Read) -> Result<()> {
                 while stream.read(&mut byte).map_err(failed)? == 1 && byte[0] != b'\n' {
                     number.push(byte[0] as char);
                 }
-                eprintln!("koppi: waiting for the user, outside of the box: koppi allow {number}");
+                eprintln!(
+                    "koppi: waiting for the user, outside of the box: koppi allow {number}. The question \
+                     stays when this command ends: run it again to get the answer"
+                );
             }
             b'.' => {}
             b'y' => return Ok(()),
@@ -2112,6 +2283,11 @@ fn waiting(dir: &Path) -> Vec<(u32, String)> {
         .filter_map(|file| {
             let name = file.file_name();
             let number = name.to_str()?.strip_suffix(".ask")?.parse().ok()?;
+            // Answered, and nobody took the answer yet.
+            let has = |end: &str| dir.join(format!("{number}.{end}")).exists();
+            if has("yes") || has("no") {
+                return None;
+            }
             Some((number, fs::read_to_string(file.path()).ok()?))
         })
         .collect();
@@ -2121,10 +2297,68 @@ fn waiting(dir: &Path) -> Vec<(u32, String)> {
 
 /// Outside: shows the questions that wait.
 pub fn asks() -> Result<()> {
+    let gives = gives()?;
     for (number, text) in waiting(&questions()?) {
-        let mut lines = text.lines();
-        let (what, project) = (lines.next().unwrap_or("?"), lines.next().unwrap_or("?"));
-        println!("{number}\t{}\t{project}", what.trim());
+        println!("{number}\t{}", explain(&text, &gives));
+    }
+    Ok(())
+}
+
+fn gives() -> Result<String> {
+    let own = fs::read_to_string(setting(&home()?, "gives")).unwrap_or_default();
+    // The lines of the user win.
+    Ok(format!("{GIVES}{own}"))
+}
+
+/// What a yes to this question does, in words.
+fn explain(text: &str, gives: &str) -> String {
+    let mut lines = text.lines();
+    let (name, rest) = lines.next().and_then(question).unwrap_or(("?", ""));
+    let project = Path::new(lines.next().unwrap_or_default());
+    let project = project.file_name().unwrap_or_default().to_string_lossy();
+    let what = match name {
+        "net" => format!("reach {rest}"),
+        "repo" => format!("read and change the repository {rest}"),
+        "token" => format!("get the login {rest}"),
+        "file" => format!("read the file {rest}"),
+        "pass" => format!("get the password {rest}"),
+        "mail" => format!("read the mail of {rest}"),
+        "web" => format!("use the browser profile {rest}"),
+        "run" => format!("run on this computer: {rest}"),
+        "do" => rest.to_owned(),
+        _ => match give(gives, name, rest) {
+            Ok(command) => format!("run on this computer: {}", command.join(" ")),
+            Err(_) => format!("{name} {rest}"),
+        },
+    };
+    format!("{project} wants to {}", what.trim())
+}
+
+/// Outside: shows each question that waits, and takes the answer.
+pub fn answer_all() -> Result<()> {
+    let (dir, gives) = (questions()?, gives()?);
+    let all = waiting(&dir);
+    if all.is_empty() {
+        println!("no question waits");
+    }
+    for (number, text) in all {
+        print!(
+            "{}\nAllow? [y/n, or Enter for later] ",
+            explain(&text, &gives)
+        );
+        std::io::stdout().flush().map_err(|err| err.to_string())?;
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|err| err.to_string())?;
+        // While the user was reading, the number could have become that of another question.
+        let is_same = waiting(&dir).contains(&(number, text));
+        match line.trim() {
+            "y" | "n" if !is_same => println!("this question does not wait any more"),
+            "y" => say(&number.to_string(), true, false)?,
+            "n" => say(&number.to_string(), false, false)?,
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -2148,15 +2382,20 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
         let directory = below_dev(&home, lines.next().unwrap_or_default());
         let directory = directory.ok_or("only a project in ~/dev can have rights")?;
         let (key, value) = match name {
-            "pass" | "net" | "token" | "repo" | "mail" | "web" => (name, rest),
-            "do" => return Err("this is asked each time: koppi allow without --always".into()),
+            "pass" | "net" | "token" | "repo" | "mail" | "web" | "file" => (name, rest),
+            "do" | "run" => {
+                return Err("this is asked each time: koppi allow without --always".into());
+            }
             _ => ("give", name),
         };
-        add_right(&home.join(RIGHTS_FILE), &directory, key, value)?;
+        add_right(&setting(&home, "rights"), &directory, key, value)?;
         println!("{directory} always gets {name} {rest}");
     }
     let path = dir.join(format!("{number}.{}", if yes { "yes" } else { "no" }));
-    fs::write(&path, "").map_err(|err| err.to_string())
+    fs::write(&path, "").map_err(|err| err.to_string())?;
+    let said = if yes { "allowed" } else { "denied" };
+    println!("{said}: {}", explain(&text, &gives()?));
+    Ok(())
 }
 
 /// Outside: the log of the newest box of the project of this directory, or of `project`.
@@ -2445,6 +2684,113 @@ mod tests {
         }
         let own = format!("{OWN}# pass = old {{}}\npass = gopass show {{}}\n");
         assert_eq!(give(&own, "pass", "a").unwrap(), ["gopass", "show", "a"]);
+    }
+
+    #[test]
+    fn a_file_is_the_one_that_the_user_saw() {
+        for wrong in [
+            "key", "~/key", "/a/../b", "/a//b", "/a/./b", "/a/", "/", "/a;b",
+        ] {
+            assert!(check_path(wrong).is_err(), "{wrong}");
+        }
+        assert!(check_path("/home/me/.config/shop/amo.env").is_ok());
+        let dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = dir.join(format!("koppi-file-{}", std::process::id()));
+        fs::create_dir_all(dir.join("real")).unwrap();
+        fs::write(dir.join("real/key"), "secret").unwrap();
+        std::os::unix::fs::symlink("real/key", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("real", dir.join("other")).unwrap();
+        let read = |name: &str| read_file(&dir.join(name).to_string_lossy());
+        assert_eq!(read("real/key").unwrap(), b"secret");
+        for wrong in ["link", "other/key", "real", "none"] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_settings_are_read_in_the_old_place_until_they_move() {
+        let home = std::env::temp_dir().join(format!("koppi-settings-{}", std::process::id()));
+        let (new, old) = (home.join(SETTINGS), home.join(OLD_SETTINGS));
+        fs::create_dir_all(&new).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        assert_eq!(setting(&home, "rights"), new.join("rights"));
+        fs::write(old.join("rights"), "").unwrap();
+        assert_eq!(setting(&home, "rights"), old.join("rights"));
+        fs::write(new.join("rights"), "").unwrap();
+        assert_eq!(setting(&home, "rights"), new.join("rights"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_question_says_what_a_yes_does() {
+        let say = |what: &str| {
+            explain(
+                &format!("{what}\n/home/me/dev/shop\nbox\n"),
+                "make = make {}\n",
+            )
+        };
+        assert_eq!(say("net a.org"), "shop wants to reach a.org");
+        assert_eq!(
+            say("make all"),
+            "shop wants to run on this computer: make all"
+        );
+        assert_eq!(
+            say("run ls -l"),
+            "shop wants to run on this computer: ls -l"
+        );
+    }
+
+    #[test]
+    fn a_command_outside_gives_what_it_said() {
+        let run = |line: &str| run_outside(Path::new("/"), line);
+        assert_eq!(run("pwd; echo no >&2").unwrap(), b"/\nno\n");
+        assert!(run("echo why; exit 3").unwrap_err().contains("why"));
+    }
+
+    fn outside(dir: &Path) -> Arc<Outside> {
+        let log = Log::new(&dir.join("log"), Stops::default(), Box::new(|| {})).unwrap();
+        Arc::new(Outside {
+            dir: dir.to_owned(),
+            run: dir.join("run"),
+            project: "/home/me/dev/shop".into(),
+            model: Vec::new(),
+            container: "koppi-box-1".into(),
+            log: Arc::new(log),
+            has_trail: AtomicBool::new(false),
+            is_codex: false,
+            has_browser: AtomicBool::new(false),
+            tools: AtomicU32::new(0),
+            extra: Mutex::default(),
+            asked: Mutex::default(),
+        })
+    }
+
+    #[test]
+    fn a_question_stays_when_the_one_that_asked_is_gone() {
+        let dir = std::env::temp_dir().join(format!("koppi-asked-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let all = outside(&dir);
+        let ask = |name: &str, is_gone: bool| {
+            let (mut stream, other) = UnixStream::pair().unwrap();
+            let other = (!is_gone).then_some(other);
+            let done = wait_for_yes(&mut stream, &all, name, "x");
+            drop(other);
+            done
+        };
+        assert!(ask("pass", true).is_err());
+        assert_eq!(waiting(&dir).len(), 1);
+        assert!(ask("pass", true).is_err());
+        assert_eq!(waiting(&dir).len(), 1, "the same question is asked once");
+        fs::write(dir.join("1.yes"), "").unwrap();
+        assert!(waiting(&dir).is_empty(), "an answered one does not wait");
+        assert_eq!(ask("pass", false), Ok(()));
+        assert!(!dir.join("1.ask").exists() && !dir.join("1.yes").exists());
+        assert!(ask("pass", true).is_err(), "one yes is for one answer");
+        forget_questions(&all, |_| true);
+        assert!(ask("do", true).is_err());
+        assert!(waiting(&dir).is_empty(), "nothing is left to allow");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

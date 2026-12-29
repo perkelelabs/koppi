@@ -1,4 +1,4 @@
-//! What the box of each directory may have: `~/dev/agents/koppi/rights`. Pure logic.
+//! What the box of each directory may have: `~/.config/koppi/rights`. Pure logic.
 //!
 //! ```toml
 //! [perkelelabs]                      # and all below it
@@ -12,12 +12,15 @@
 //! token = ["cloudflare/me"]         # of tokenhub
 //! mail = ["me@example.org"]          # to read with mailbox. "*" is all accounts
 //! web = ["me@example.org"]           # a profile of web3. "none" is a browser without logins
-//! net = ["github.com", "*.crates.io"]
+//! file = ["/home/me/.config/shop/key"]  # to read, with `koppi ask file`
+//! net = ["example.org:8443"]        # besides the web, which is open. "none" closes the web
 //! runtime = ["vm"]                  # a virtual machine, not only a container
 //! ```
 
-const KEYS: [&str; 10] = [
-    "pass", "repo", "token", "see", "change", "net", "mail", "web", "give", "runtime",
+use crate::net::opens;
+
+const KEYS: [&str; 11] = [
+    "pass", "repo", "token", "see", "change", "net", "mail", "web", "file", "give", "runtime",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub struct Rights {
     pub mail: Vec<String>,
     /// Profiles of `web3`.
     pub web: Vec<String>,
+    /// Files of the computer, by their full path.
+    pub file: Vec<String>,
     /// The last one counts: `podman` or `vm`.
     pub runtime: Vec<String>,
 }
@@ -110,15 +115,24 @@ impl Rights {
             "web" => &mut self.web,
             "token" => &mut self.token,
             "repo" => &mut self.repo,
+            "file" => &mut self.file,
             "runtime" => &mut self.runtime,
             _ => &mut self.give,
         }
+    }
+
+    /// Whether the box reaches `host`. The web is open, unless `net` has `none`: then only what it names.
+    pub fn reaches(&self, host: &str, port: u16) -> bool {
+        let is_closed = self.net.iter().any(|rule| rule == "none");
+        (!is_closed && opens("*", host, port))
+            || self.net.iter().any(|rule| opens(rule, host, port))
     }
 
     /// Whether the box gets this without a question.
     pub fn has(&self, name: &str, rest: &str) -> bool {
         let list = match name {
             "pass" => &self.pass,
+            "file" => &self.file,
             "mail" | "web" => {
                 let list = if name == "mail" {
                     &self.mail
@@ -316,6 +330,25 @@ pass = ["mail"]
         assert_eq!(rights.account("github"), "github/me");
         assert_eq!(rights.account("google"), "google");
         assert_eq!(rights.account("claude"), "claude");
+    }
+
+    #[test]
+    fn the_web_is_open_unless_it_is_closed() {
+        let of = |net: &str| Rights::of(&format!("[a]\nnet = [{net}]"), "a").unwrap();
+        assert!(Rights::default().reaches("example.org", 443));
+        assert!(!Rights::default().reaches("example.org", 22));
+        let more = of("\"example.org:22\"");
+        assert!(more.reaches("example.org", 22) && more.reaches("other.org", 80));
+        let closed = of("\"none\", \"*.crates.io\"");
+        assert!(closed.reaches("static.crates.io", 443));
+        assert!(!closed.reaches("example.org", 443) && !closed.reaches("none.org", 443));
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_path() {
+        let rights = Rights::of("[a]\nfile = [\"/home/me/key\"]", "a").unwrap();
+        assert!(rights.has("file", "/home/me/key"));
+        assert!(!rights.has("file", "/home/me/key2") && !rights.has("pass", "/home/me/key"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! What a box did: one JSON line for each event, written outside, where the box cannot change it.
-//! A box that goes over a limit of `~/dev/agents/koppi/stops` is killed.
+//! A box that goes over a limit of `~/.config/koppi/stops` is killed.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};

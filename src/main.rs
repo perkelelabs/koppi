@@ -66,17 +66,19 @@ Usage:
 In a koppi:
   koppi box [-- <command>]        run a command in a container that sees only this project
                                  (box --vm: in a virtual machine)
-  koppi ask <pass|token|net|repo|...> [<which>]
-                                 in a box: ask the user for one secret or address
+  koppi ask <pass|token|file|run|net|repo|...> [<which>]
+                                 in a box: ask the user for one secret, or to run
+                                 one command outside of the box
   koppi asks                      the questions that wait
+  koppi allow                     show each question and answer it
   koppi allow|deny <number>       answer one (allow --always: write it to the rights)
   koppi boxes                     the boxes that run
   koppi kill <box>|all            end one
   koppi log [<project>] [--follow]
                                  all that the newest box of a project did
 
-What a box gets without a question, the projects that it sees and the addresses that it reaches
-are in ~/dev/agents/koppi/rights, by directory (docs/box.md). All else is closed.
+What a box gets without a question, the projects that it sees and the closed addresses that it
+reaches are in ~/.config/koppi/rights, by directory (docs/box.md). The web is open.
 
 The recipe is the base in koppi and your own layer on it: the directory (or link)
 ~/.config/koppi/recipe, or KOPPI_RECIPE. See docs/recipe.md.
@@ -139,6 +141,7 @@ fn run(words: &[&str]) -> Result<()> {
         ["box-clipboard", args @ ..] => clipboard::paste(args),
         ["ask", rest @ ..] if !rest.is_empty() => boxed::ask(rest),
         ["asks"] => boxed::asks(),
+        ["allow"] => boxed::answer_all(),
         ["allow", number] => boxed::say(number, true, false),
         ["allow", number, "--always"] => boxed::say(number, true, true),
         ["deny", number] => boxed::say(number, false, false),

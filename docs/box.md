@@ -1,7 +1,8 @@
 # A box: an agent that sees only its own project
 
 A koppi is not a wall: a program in it can read all projects and use all logins. `koppi box` runs one command, such as an
-agent, in a small container of its own. It starts with everything closed, like a chat on a phone, in about a second.
+agent, in a small container of its own. The web is open, and
+all that is yours is closed until you say yes. It starts in about a second.
 
 ```sh
 cd ~/dev/shop && koppi box -- claude
@@ -19,11 +20,12 @@ cd ~/dev/shop && koppi box -- claude
 | `mailbox`, `web3` | what the rights name, see below |
 | The images of the clipboard, with `wl-paste` | yes, to paste a screenshot. No text |
 | `git` with the GitHub repository of the project | yes, without a login in the box |
-| All else: network, tailnet, `pass`, tokens, SSH, the podman of the computer, other sessions | no |
+| The web (443 and 80) | yes |
+| All else: other ports, the home network, the tailnet, `pass`, tokens, SSH, the podman of the computer, other sessions | no |
 
 ## The rights of a directory
 
-`~/dev/agents/koppi/rights` says what each directory below `~/dev` gets. A section is for all below it too.
+`~/.config/koppi/rights` says what each directory below `~/dev` gets. A section is for all below it too.
 
 ```toml
 [shop]
@@ -34,15 +36,17 @@ see = ["perkelelabs/web-kit"]          # other projects, to read
 change = ["shop-docs"]                 # other projects, to read and write, with their repositories
 mail = ["me@example.org"]               # reads this account with mailbox; "*" is all
 web = ["none", "me@example.org"]       # web3: a browser without logins, or this profile
-net = ["*.crates.io", "example.org:8443"]  # the web (443 and 80); "*" is all of the internet
+file = ["/home/me/.config/shop/key"]   # files of the computer, to read with koppi ask file
+net = ["example.org:8443"]             # besides the web. With "none" only what is named here
 give = ["name"]                        # own kinds, see below
 runtime = ["vm"]                       # a virtual machine, see below. Without it: ["podman"]
 ```
 
-A box can only read this file, also in a box for `~/dev/agents`. `see` and `change` work from the next start, all others
+No box sees this file. `~/.config/koppi` can be a git repository of its own. A file that is not there is read from
+`~/dev/agents/koppi`, the place before. `see` and `change` work from the next start, all others
 at once. A mistake in the file is an error, and the box does not start.
 
-`~/dev/agents/koppi/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
+`~/.config/koppi/gives` adds kinds, one on a line: `name = command {}`, where `{}` is the word after the name. No shell
 reads it.
 
 ## As the default
@@ -114,10 +118,18 @@ pass shop/other                      # in the box
 tokenhub lease google/me --print-token
 koppi ask net example.org
 koppi ask repo me/other
+koppi ask file /home/me/.config/shop/key
+koppi ask run './sign.sh && xdg-open out.xpi'
 ```
+
+- `run` runs one command on the computer, in the directory of the project, and gives back what it says. It is for what a box cannot do,
+  such as to sign with a key or to install into the browser: the key stays outside. It is asked each time. The command can use
+  files that the box wrote, so a yes trusts these too.
+- A question stays for 30 minutes, also when the command that asked is gone. The same command again gets the answer.
 
 ```sh
 koppi asks                # outside: the questions that wait
+koppi allow               # shows each one in words and takes y or n
 koppi allow 1             # a secret: this time. An address or a repository: until the box ends
 koppi allow 1 --always    # and write it to the rights
 koppi deny 1
@@ -171,7 +183,7 @@ koppi kill <box>|all
 The first process of the box holds each program until the log has it. `sudo` cannot kill or debug that process, and the
 box ends with it. A box also ends when its log cannot be written.
 
-`~/dev/agents/koppi/stops` has the limits. A box that goes over one is killed at once, before the program starts:
+`~/.config/koppi/stops` has the limits. A box that goes over one is killed at once, before the program starts:
 
 ```toml
 refused = 100       # closed addresses and repositories in a minute
@@ -188,7 +200,7 @@ that the rest is closed.
 - What a project says to run runs with all rights when *you* run it outside: a `Makefile`, `.envrc`, or
   `.claude/settings.local.json`. Only `.git/config` and `.git/hooks` are read-only, so `git config` and `git remote add` do
   not work in a box.
-- An open address is a way out for what the box has read, and so is the model.
+- The web is a way out for what the box has read, and so is the model. For code that nobody knows, close it: `net = ["none"]`.
 - The log has the command lines, with any secret in them. Only the user can read it, and nothing deletes it.
 - The log does not have the files that a program reads. Changes are in git and in the versions of `osmosis`.
 - A box has the login of its own agent. The one of Codex is a token for some hours that the box can read, and its talk with the
