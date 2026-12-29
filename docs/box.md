@@ -68,8 +68,8 @@ vm = true                                   # a virtual machine, see below
 
 ## All projects, or the whole home
 
-A koppi of `~/dev` or the home has the same programs, web, questions and log as another one, but it **does not protect your
-files**, and says so at the start. One of the home reads your keys and logins.
+A koppi of `~/dev` or the home has the same programs, web, questions and log as another one. **The agent
+can read and change all files there**, in the home also your keys and logins. Koppi warns about it at the start.
 
 - Not in it, also not to read: the answers, the log and the sockets of koppi (`~/.local/state/koppi`), and the terminals of `tyttyy`,
   where a program could type `koppi allow`. `~/.config/koppi` is there to read. The directories on the way to them cannot be
@@ -219,7 +219,7 @@ box ends with it. A box also ends when its log cannot be written.
 A box is killed when it goes over a limit: 100 closed addresses and repositories in a minute, 30 secrets in a minute, or 1 GB
 to the internet, without the model.
 
-## What it does not do
+## Limits
 
 - What a project says to run runs with all rights when *you* run it outside: a `Makefile`, `.envrc`, or
   `.claude/settings.local.json`. Only `.git/config` and `.git/hooks` are read-only, so `git config` and `git remote add` do

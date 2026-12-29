@@ -10,7 +10,7 @@ koppi list                    # the koppis that run
 koppi asks; koppi allow       # what they ask for
 ```
 
-[docs/box.md](docs/box.md) says what a koppi sees, how it asks and what it does not protect, and [docs/image.md](docs/image.md)
+[docs/box.md](docs/box.md) says what a koppi sees and how it asks, and [docs/image.md](docs/image.md)
 how to add your own programs.
 
 # Machines

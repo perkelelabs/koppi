@@ -112,12 +112,10 @@ impl Reach {
     fn warning(self) -> Option<&'static str> {
         match self {
             Self::Project => None,
-            Self::Projects => Some(
-                "this koppi reads and changes all projects in ~/dev, also the scripts and git hooks that you run outside",
-            ),
-            Self::Home => Some(
-                "this koppi reads and changes your whole home, with your keys and logins: it does not protect your files",
-            ),
+            Self::Projects => Some("the agent can read and change all projects in ~/dev"),
+            Self::Home => {
+                Some("the agent can read and change all your files, also keys and logins")
+            }
         }
     }
 }
@@ -3083,7 +3081,7 @@ mod tests {
         ] {
             assert!(reach(wrong).is_err(), "{wrong}");
         }
-        assert!(Reach::Home.warning().unwrap().contains("does not protect"));
+        assert!(Reach::Home.warning().unwrap().contains("keys and logins"));
         assert!(Reach::Project.warning().is_none());
     }
 
