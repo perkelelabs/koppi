@@ -69,6 +69,8 @@ transport = ["koppi", "connect", "main"]
   `koppi-<name>-old`, as a way back.
 - A koppi is not a wall. A program in it can do what you can do on the host. `koppi box` runs a command, such as an
   agent, that sees only its own project ([docs/box.md](docs/box.md)).
+- `ssh <your laptop>` works in a koppi through a connection that the laptop keeps open
+  ([docs/way-home.md](docs/way-home.md)).
 
 ## Web
 

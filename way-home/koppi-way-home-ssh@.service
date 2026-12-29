@@ -1,0 +1,9 @@
+[Unit]
+Description=One ssh session from a koppi
+
+[Service]
+ExecStart=-/usr/sbin/sshd -i -e -f %h/.config/koppi/way-home/sshd_config
+StandardInput=socket
+StandardError=journal
+# What a session left in the background goes on, as with the sshd of the system.
+KillMode=process

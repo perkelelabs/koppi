@@ -1,0 +1,17 @@
+[Unit]
+Description=Let the koppis of a substrate use ssh to this computer, through a connection from here
+StartLimitIntervalSec=0
+
+[Service]
+# The service starts before the desktop tells where the keys are, and would never learn it.
+Environment=SSH_AUTH_SOCK=%t/gcr/ssh
+EnvironmentFile=%h/.config/koppi/way-home/host
+# The socket of a connection that broke is in the way of the next one.
+ExecStartPre=/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 ${HOST} "mkdir -p -m 700 .local/state/koppi/home && rm -f .local/state/koppi/home/ssh.sock"
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -R ${REMOTE_HOME}/.local/state/koppi/home/ssh.sock:%t/koppi-way-home.sock ${HOST}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

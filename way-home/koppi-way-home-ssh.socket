@@ -1,0 +1,10 @@
+[Unit]
+Description=ssh to this computer, only for koppi-way-home.service
+
+[Socket]
+ListenStream=%t/koppi-way-home.sock
+SocketMode=0600
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
