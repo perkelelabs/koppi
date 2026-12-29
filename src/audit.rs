@@ -1,5 +1,5 @@
 //! What a box did: one JSON line for each event, written outside, where the box cannot change it.
-//! A box that goes over a limit of `~/.config/koppi/stops` is killed.
+//! A box that goes over a limit (`Stops`) is killed.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -22,8 +22,6 @@ pub struct Stops {
     pub secrets: u64,
     /// Bytes to the internet, in all.
     pub sent: u64,
-    /// `*` is any text. For what the model tells a tool to do, and for programs that start.
-    pub calls: Vec<String>,
 }
 
 impl Default for Stops {
@@ -32,82 +30,7 @@ impl Default for Stops {
             refused: 100,
             secrets: 30,
             sent: 1 << 30,
-            calls: Vec::new(),
         }
-    }
-}
-
-impl Stops {
-    /// ```toml
-    /// refused = 100
-    /// secrets = 30
-    /// sent = 1000M
-    /// call = *rm -rf /p*
-    /// ```
-    pub fn of(text: &str) -> Result<Self, String> {
-        let mut stops = Self::default();
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let wrong = |why: &str| format!("stops, line {}: {why}", index + 1);
-            let (key, value) = line.split_once('=').ok_or_else(|| wrong("this has no ="))?;
-            let value = value.trim();
-            let size = || size(value).ok_or_else(|| wrong("this is no number"));
-            match key.trim() {
-                "refused" => stops.refused = size()?,
-                "secrets" => stops.secrets = size()?,
-                "sent" => stops.sent = size()?,
-                "call" if !value.is_empty() => stops.calls.push(value.to_owned()),
-                _ => return Err(wrong("the names are refused, secrets, sent and call")),
-            }
-        }
-        Ok(stops)
-    }
-}
-
-fn size(text: &str) -> Option<u64> {
-    let (number, unit) = match text.strip_suffix(['k', 'M', 'G']) {
-        Some(number) => (number, &text[number.len()..]),
-        None => (text, ""),
-    };
-    let unit = match unit {
-        "k" => 1 << 10,
-        "M" => 1 << 20,
-        "G" => 1 << 30,
-        _ => 1,
-    };
-    number.trim().parse::<u64>().ok()?.checked_mul(unit)
-}
-
-/// `*` is any text, also none.
-fn is_like(pattern: &str, text: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-    let Some(mut rest) = text.strip_prefix(first) else {
-        return false;
-    };
-    let mut parts: Vec<&str> = parts.collect();
-    let Some(last) = parts.pop() else {
-        return rest.is_empty();
-    };
-    for part in parts {
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
-    }
-    rest.ends_with(last)
-}
-
-/// Each text in a JSON value, so that the limits do not see its escapes.
-fn texts<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
-    match value {
-        Value::String(text) => out.push(text),
-        Value::Array(all) => all.iter().for_each(|each| texts(each, out)),
-        Value::Object(all) => all.values().for_each(|each| texts(each, out)),
-        _ => {}
     }
 }
 
@@ -131,25 +54,12 @@ fn in_a_minute(times: &mut VecDeque<Instant>, now: Instant) -> u64 {
 }
 
 impl Counts {
-    fn why(&mut self, stops: &Stops, now: Instant, kind: &str, what: &Value) -> Option<String> {
+    fn why(&mut self, stops: &Stops, now: Instant, kind: &str) -> Option<String> {
         match kind {
             "refused" => (in_a_minute(&mut self.refused, now) > stops.refused)
                 .then(|| format!("more than {} refused in a minute", stops.refused)),
             "secret" => (in_a_minute(&mut self.secrets, now) > stops.secrets)
                 .then(|| format!("more than {} secrets in a minute", stops.secrets)),
-            "call" | "exec" => {
-                let mut all = Vec::new();
-                texts(what, &mut all);
-                let mut calls = stops.calls.iter();
-                // The words of a program are in a list, and as one text in a call of the model.
-                let line = what["args"].as_array().map(|args| {
-                    let words = args.iter().filter_map(Value::as_str);
-                    words.collect::<Vec<_>>().join(" ")
-                });
-                all.extend(line.as_deref());
-                let call = calls.find(|call| all.iter().any(|text| is_like(call, text)));
-                call.map(|call| format!("a call like {call}"))
-            }
             _ => None,
         }
     }
@@ -329,7 +239,7 @@ impl Log {
     pub fn event(&self, kind: &str, what: Value) -> bool {
         self.write(kind, &what);
         let why = match self.counts.lock() {
-            Ok(mut counts) => counts.why(&self.stops, Instant::now(), kind, &what),
+            Ok(mut counts) => counts.why(&self.stops, Instant::now(), kind),
             Err(_) => Some("the counts are broken".into()),
         };
         let goes = why.is_none();
@@ -405,28 +315,22 @@ mod tests {
 
     #[test]
     fn a_box_stops_at_its_limits() {
-        let stops = Stops::of("# mine\nrefused = 2\nsent = 1k\ncall = *rm -rf /p*\n").unwrap();
-        assert_eq!((stops.sent, stops.secrets), (1024, 30));
+        let stops = Stops {
+            refused: 2,
+            sent: 1024,
+            ..Stops::default()
+        };
         let mut counts = Counts::default();
         let now = Instant::now();
         let mut refused = |seconds| {
             let now = now + Duration::from_secs(seconds);
-            counts.why(&stops, now, "refused", &Value::Null).is_some()
+            counts.why(&stops, now, "refused").is_some()
         };
         assert_eq!(
             [0, 1, 90, 91, 92].map(&mut refused),
             [false, false, false, false, true]
         );
-        let mut call = |text: &str| {
-            let what = json!({"tool": "Bash", "input": {"command": text}});
-            counts.why(&stops, now, "call", &what).is_some()
-        };
-        assert!(call("cd /w; rm -rf /p/x") && !call("rm -rf /w/target"));
         assert!(counts.sent(&stops, 1024).is_none() && counts.sent(&stops, 1).is_some());
-        for wrong in ["refused = x", "refuse = 1", "call =", "x"] {
-            assert!(Stops::of(wrong).is_err(), "{wrong}");
-        }
-        assert!(is_like("a*b*c", "a1b2c") && !is_like("a*b*c", "a1c") && is_like("a", "a"));
     }
 
     #[test]

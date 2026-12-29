@@ -71,14 +71,14 @@ In a koppi:
                                  one command outside of the box
   koppi asks                      the questions that wait
   koppi allow                     show each question and answer it
-  koppi allow|deny <number>       answer one (allow --always: write it to the rights)
+  koppi allow|deny <number>       answer one (allow --always: write it to koppi.toml)
   koppi boxes                     the boxes that run
   koppi kill <box>|all            end one
   koppi log [<project>] [--follow]
                                  all that the newest box of a project did
 
-What a box gets without a question, the projects that it sees and the closed addresses that it
-reaches are in ~/.config/koppi/rights, by directory (docs/box.md). The web is open.
+A box has its project and the web. What else it gets without a question is in koppi.toml, in the
+project or in a directory above it (docs/box.md). A box cannot change that file.
 
 The recipe is the base in koppi and your own layer on it: the directory (or link)
 ~/.config/koppi/recipe, or KOPPI_RECIPE. See docs/recipe.md.

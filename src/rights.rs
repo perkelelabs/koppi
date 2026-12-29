@@ -1,92 +1,111 @@
-//! What the box of each directory may have: `~/.config/koppi/rights`. Pure logic.
+//! What the box of a project may have: the `koppi.toml` in its directory and in those above it. Pure logic.
 //!
 //! ```toml
-//! [perkelelabs]                      # and all below it
-//! see = ["agents"]
-//!
-//! [perkelelabs/pytty]
-//! pass = ["github/pytty", "apple/*"]
-//! see = ["perkelelabs/tyttyy"]       # to read
-//! change = ["perkelelabs/site"]      # to write too
-//! repo = ["perkelelabs/site"]       # of GitHub, besides its own
-//! token = ["cloudflare/me"]         # of tokenhub
-//! mail = ["me@example.org"]          # to read with mailbox. "*" is all accounts
-//! web = ["me@example.org"]           # a profile of web3. "none" is a browser without logins
-//! file = ["/home/me/.config/shop/key"]  # to read, with `koppi ask file`
-//! net = ["example.org:8443"]        # besides the web, which is open. "none" closes the web
-//! runtime = ["vm"]                  # a virtual machine, not only a container
+//! internet = true                          # false: only the hosts below
+//! hosts = ["example.org:8443"]             # besides the web
+//! passwords = ["shop/*"]                   # of pass
+//! logins = ["cloudflare/me"]               # of tokenhub
+//! files = ["~/.config/shop/key"]           # to read
+//! read = ["~/dev/web-kit"]                 # other projects
+//! write = ["~/dev/shop-docs"]
+//! repos = ["me/shop-docs"]                 # of GitHub, besides its own
+//! mail = ["me@example.org"]                # accounts to read. "*" is all
+//! browser = ["me@example.org"]             # profiles of web3. "none" is one without logins
+//! vm = true                                # a virtual machine, not only a container
 //! ```
 
 use crate::net::opens;
 
-const KEYS: [&str; 11] = [
-    "pass", "repo", "token", "see", "change", "net", "mail", "web", "file", "give", "runtime",
+/// The name of a list in the file, and of the same right in a question.
+const LISTS: [(&str, &str); 9] = [
+    ("hosts", "net"),
+    ("passwords", "pass"),
+    ("logins", "token"),
+    ("files", "file"),
+    ("read", "see"),
+    ("write", "change"),
+    ("repos", "repo"),
+    ("mail", "mail"),
+    ("browser", "web"),
 ];
+
+/// What a new file says: nothing is given, and all names are there to see.
+pub const TEMPLATE: &str = "\
+# What the agent of this project may use without a question. It cannot change this file.
+# The project itself and the internet are always there, and it asks for all else.
+#
+# passwords = [\"shop/*\"]
+# files = [\"~/.config/shop/key\"]
+# read = [\"~/dev/other-project\"]
+# write = [\"~/dev/other-project\"]
+# internet = false
+# vm = true
+";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rights {
     pub pass: Vec<String>,
     pub token: Vec<String>,
     pub repo: Vec<String>,
+    /// Other projects, below ~/dev.
     pub see: Vec<String>,
     pub change: Vec<String>,
-    pub give: Vec<String>,
     pub net: Vec<String>,
     /// Accounts of `mailbox`.
     pub mail: Vec<String>,
     /// Profiles of `web3`.
     pub web: Vec<String>,
-    /// Files of the computer, by their full path.
+    /// Files of the computer, as `~/path` or `/path`.
     pub file: Vec<String>,
-    /// The last one counts: `podman` or `vm`.
-    pub runtime: Vec<String>,
+    /// The nearest file that says it counts.
+    pub internet: Option<bool>,
+    pub vm: Option<bool>,
 }
 
 impl Rights {
-    /// The rights of `directory`, a path below ~/dev: those of its section and of the ones above.
-    pub fn of(text: &str, directory: &str) -> Result<Self, String> {
+    /// What one file says.
+    pub fn of(text: &str) -> Result<Self, String> {
         let mut rights = Self::default();
-        let mut applies = false;
-        for (index, line) in text.lines().enumerate() {
-            let wrong = |why: &str| format!("rights, line {}: {why}", index + 1);
-            match parse(line).map_err(|why| wrong(&why))? {
-                Line::Nothing => {}
-                Line::Section(name) => applies = is_in(directory, name),
-                Line::Right(key, values) => {
-                    for value in &values {
-                        if key == "see" || key == "change" {
-                            check_directory(value).map_err(|why| wrong(&why))?;
-                        }
-                        if key == "runtime" && !["podman", "vm"].contains(&value.as_str()) {
-                            return Err(wrong("the runtime is podman or vm"));
-                        }
-                    }
-                    if applies {
-                        rights.list(key).extend(values);
-                    }
+        for entry in entries(text)? {
+            match entry.value {
+                Value::Switch(on) if entry.key == "vm" => rights.vm = Some(on),
+                Value::Switch(on) => rights.internet = Some(on),
+                Value::List(values) => {
+                    let list = rights.list(entry.key).ok_or("this is no list")?;
+                    list.extend(values.iter().map(|value| inside(entry.key, value)));
                 }
             }
         }
         Ok(rights)
     }
 
-    /// These and `more`.
+    /// These and `more`, which is nearer to the project.
     pub fn and(mut self, more: &Self) -> Self {
-        let mut more = more.clone();
-        for key in KEYS {
-            let new = std::mem::take(more.list(key));
-            self.list(key).extend(new);
+        for (key, value) in more.all() {
+            if let Some(list) = self.list(key) {
+                list.push(value);
+            }
         }
+        self.internet = more.internet.or(self.internet);
+        self.vm = more.vm.or(self.vm);
         self
+    }
+
+    /// Only what makes the box tighter. That counts before the user approved the file.
+    pub fn tight(&self) -> Self {
+        Self {
+            internet: self.internet.filter(|on| !on),
+            vm: self.vm.filter(|on| *on),
+            ..Self::default()
+        }
     }
 
     /// One more, unless `key` is no right.
     pub fn push(&mut self, key: &str, value: &str) -> Result<(), String> {
-        if !KEYS.contains(&key) {
-            return Err(format!("{key:?} is not one of {}", KEYS.join(", ")));
-        }
         check_value(value)?;
-        let list = self.list(key);
+        let list = self
+            .list(key)
+            .ok_or_else(|| format!("{key:?} is no right"))?;
         if !list.iter().any(|each| each == value) {
             list.push(value.to_owned());
         }
@@ -97,16 +116,15 @@ impl Rights {
     pub fn all(&self) -> Vec<(&'static str, String)> {
         let mut own = self.clone();
         let mut out = Vec::new();
-        // The runtime is no right.
-        for key in KEYS.into_iter().filter(|key| *key != "runtime") {
-            let values = std::mem::take(own.list(key));
+        for (_, key) in LISTS {
+            let values = own.list(key).map(std::mem::take).unwrap_or_default();
             out.extend(values.into_iter().map(|value| (key, value)));
         }
         out
     }
 
-    fn list(&mut self, key: &str) -> &mut Vec<String> {
-        match key {
+    fn list(&mut self, key: &str) -> Option<&mut Vec<String>> {
+        Some(match key {
             "pass" => &mut self.pass,
             "see" => &mut self.see,
             "change" => &mut self.change,
@@ -116,15 +134,13 @@ impl Rights {
             "token" => &mut self.token,
             "repo" => &mut self.repo,
             "file" => &mut self.file,
-            "runtime" => &mut self.runtime,
-            _ => &mut self.give,
-        }
+            _ => return None,
+        })
     }
 
-    /// Whether the box reaches `host`. The web is open, unless `net` has `none`: then only what it names.
+    /// Whether the box reaches `host`. The web is open, unless a file closes it.
     pub fn reaches(&self, host: &str, port: u16) -> bool {
-        let is_closed = self.net.iter().any(|rule| rule == "none");
-        (!is_closed && opens("*", host, port))
+        (self.internet != Some(false) && opens("*", host, port))
             || self.net.iter().any(|rule| opens(rule, host, port))
     }
 
@@ -149,7 +165,7 @@ impl Rights {
                 }
                 &self.token
             }
-            _ => return self.give.iter().any(|each| each == name),
+            _ => return false,
         };
         list.iter().any(|each| match each.strip_suffix("/*") {
             Some(directory) => rest
@@ -174,7 +190,7 @@ impl Rights {
     }
 }
 
-/// A value that a line of the file can have.
+/// A value that a list can have.
 fn check_value(value: &str) -> Result<(), String> {
     let wrong = |c: char| c.is_control() || "\"\\#,[]".contains(c);
     if value.trim().is_empty() || value.contains(wrong) {
@@ -183,103 +199,157 @@ fn check_value(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `text` with one more right for `directory`. All other lines stay as the user wrote them.
-pub fn add(text: &str, directory: &str, key: &str, value: &str) -> Result<String, String> {
-    check_value(value)?;
-    if key == "see" || key == "change" {
-        check_directory(value)?;
-    }
+/// Projects are `~/dev/name` in the file, and `name` in a question.
+fn inside(key: &str, value: &str) -> String {
+    let is_project = key == "see" || key == "change";
+    let name = value.strip_prefix("~/dev/").filter(|_| is_project);
+    name.unwrap_or(value).to_owned()
+}
+
+/// `text` with one more right. All other lines stay as the user wrote them.
+pub fn add(text: &str, key: &str, value: &str) -> Result<String, String> {
+    let (name, key) = LISTS
+        .into_iter()
+        .find(|(_, own)| *own == key)
+        .ok_or_else(|| format!("{key:?} is no right"))?;
+    let value = if key == "see" || key == "change" {
+        format!("~/dev/{value}")
+    } else {
+        value.to_owned()
+    };
+    check(key, &value)?;
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let mut at = None;
-    for (index, line) in text.lines().enumerate() {
-        match parse(line)? {
-            Line::Section(name) if at.is_some() && name != directory => break,
-            Line::Section(name) if name == directory => at = Some(index),
-            Line::Right(each, mut values) if at.is_some() && each == key => {
-                if !values.iter().any(|each| each == value) {
-                    values.push(value.to_owned());
-                    lines[index] = right(key, &values);
-                }
-                return Ok(lines.join("\n") + "\n");
+    match entries(text)?.into_iter().find(|entry| entry.key == key) {
+        None => lines.push(format!("{name} = [\"{value}\"]")),
+        Some(Entry {
+            value: Value::List(mut values),
+            first,
+            last,
+            ..
+        }) if !values.contains(&value) => {
+            if first < last && bare(&lines[first]).ends_with('[') {
+                lines.insert(first + 1, format!("    \"{value}\","));
+            } else {
+                values.push(value);
+                let values: Vec<String> = values.iter().map(|each| format!("\"{each}\"")).collect();
+                let line = format!("{name} = [{}]", values.join(", "));
+                lines.splice(first..=last, [line]);
             }
-            _ => {}
         }
-    }
-    let line = right(key, &[value.to_owned()]);
-    match at {
-        Some(index) => lines.insert(index + 1, line),
-        None => {
-            if lines.last().is_some_and(|line| !line.is_empty()) {
-                lines.push(String::new());
-            }
-            lines.extend([format!("[{directory}]"), line]);
-        }
+        Some(_) => {}
     }
     Ok(lines.join("\n") + "\n")
 }
 
-fn right(key: &str, values: &[String]) -> String {
-    let values: Vec<String> = values.iter().map(|value| format!("\"{value}\"")).collect();
-    format!("{key} = [{}]", values.join(", "))
+enum Value {
+    Switch(bool),
+    List(Vec<String>),
 }
 
-enum Line<'a> {
-    Nothing,
-    Section(&'a str),
-    Right(&'a str, Vec<String>),
+/// `name = value`, on the lines from `first` to `last`.
+struct Entry {
+    key: &'static str,
+    value: Value,
+    first: usize,
+    last: usize,
 }
 
-/// A line that is not understood is an error: a mistake must not take or give a right in silence.
-fn parse(line: &str) -> Result<Line<'_>, String> {
-    // No value has a `#`.
-    let line = line.split('#').next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return Ok(Line::Nothing);
+/// A line without its comment. No value has a `#`.
+fn bare(line: &str) -> &str {
+    line.split('#').next().unwrap_or_default().trim()
+}
+
+/// What is not understood is an error: a mistake must not take or give a right in silence.
+fn entries(text: &str) -> Result<Vec<Entry>, String> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut lines = text.lines().map(bare).enumerate();
+    while let Some((first, line)) = lines.next() {
+        if line.is_empty() {
+            continue;
+        }
+        let wrong = |why: String| format!("line {}: {why}", first + 1);
+        let (name, value) = line
+            .split_once('=')
+            .ok_or_else(|| wrong("this is not `name = value`".into()))?;
+        let (name, mut value) = (name.trim(), value.trim().to_owned());
+        let mut last = first;
+        while value.starts_with('[') && !value.ends_with(']') {
+            let (index, more) = lines
+                .next()
+                .ok_or_else(|| wrong("the list has no ]".into()))?;
+            last = index;
+            value.push_str(more);
+        }
+        let list = LISTS.into_iter().find(|(own, _)| *own == name);
+        let (key, value) = match (list, name) {
+            (Some((_, key)), _) => (key, Value::List(values(key, &value).map_err(wrong)?)),
+            (None, "internet" | "vm") => {
+                let on = match value.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(wrong(format!("{name} is true or false"))),
+                };
+                let key = if name == "vm" { "vm" } else { "internet" };
+                (key, Value::Switch(on))
+            }
+            _ => {
+                let names = LISTS.map(|(name, _)| name).join(", ");
+                return Err(wrong(format!(
+                    "{name:?} is not one of internet, vm, {names}"
+                )));
+            }
+        };
+        if out.iter().any(|entry| entry.key == key) {
+            return Err(wrong(format!("{name} is there twice")));
+        }
+        out.push(Entry {
+            key,
+            value,
+            first,
+            last,
+        });
     }
-    if let Some(name) = line
-        .strip_prefix('[')
-        .and_then(|line| line.strip_suffix(']'))
-    {
-        let name = name.trim_matches('"');
-        check_directory(name)?;
-        return Ok(Line::Section(name));
-    }
-    let (key, values) = line.split_once('=').ok_or("this has no =")?;
-    let key = key.trim();
-    if !KEYS.contains(&key) {
-        return Err(format!("{key:?} is not one of {}", KEYS.join(", ")));
-    }
-    let values = values
-        .trim()
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'));
-    let values = values.ok_or("the value is a list on one line: [\"one\", \"two\"]")?;
-    let values = values
+    Ok(out)
+}
+
+/// `["one", "two"]`
+fn values(key: &str, text: &str) -> Result<Vec<String>, String> {
+    text.strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+        .ok_or("the value is a list: [\"one\", \"two\"]")?
         .split(',')
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let values = values.map(|value| {
-        let text = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
-        let text = text.filter(|text| !text.is_empty() && !text.contains(['"', '\\']));
-        text.map(str::to_owned)
-            .ok_or_else(|| format!("{value} is not in quotes"))
-    });
-    Ok(Line::Right(key, values.collect::<Result<_, _>>()?))
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let text = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .ok_or_else(|| format!("{value} is not in quotes"))?;
+            check(key, text)?;
+            Ok(text.to_owned())
+        })
+        .collect()
 }
 
-/// A path below ~/dev.
-fn check_directory(name: &str) -> Result<(), String> {
-    let fine = !name
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..");
-    fine.then_some(())
-        .ok_or_else(|| format!("{name:?} is not a directory below ~/dev"))
-}
-
-fn is_in(directory: &str, section: &str) -> bool {
-    directory
-        .strip_prefix(section)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+fn check(key: &str, value: &str) -> Result<(), String> {
+    check_value(value)?;
+    let is_clean = |path: &str| {
+        !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    };
+    let fine = match key {
+        "see" | "change" => value.strip_prefix("~/dev/").is_some_and(is_clean),
+        "file" => value
+            .strip_prefix("~/")
+            .or_else(|| value.strip_prefix('/'))
+            .is_some_and(is_clean),
+        _ => true,
+    };
+    fine.then_some(()).ok_or_else(|| match key {
+        "file" => format!("{value:?} is not a full path, such as ~/.config/shop/key"),
+        _ => format!("{value:?} is not a project, such as ~/dev/shop"),
+    })
 }
 
 #[cfg(test)]
@@ -287,40 +357,64 @@ mod tests {
     use super::*;
 
     const TEXT: &str = r#"
-[perkelelabs]          # all of them
-see = ["agents"]
-
-[perkelelabs/pytty]
-pass = ["github/pytty", "apple/*"]
-see = ["perkelelabs/tyttyy"]
-give = ["github"]
-
-[mail]
-pass = ["mail"]
+# mine
+passwords = ["github/pytty", "apple/*"]  # two
+read = [
+    # the other one
+    "~/dev/perkelelabs/tyttyy",
+]
+internet = false
 "#;
 
     #[test]
-    fn a_directory_has_its_rights_and_those_above() {
-        let rights = Rights::of(TEXT, "perkelelabs/pytty").unwrap();
-        assert_eq!(rights.see, ["agents", "perkelelabs/tyttyy"]);
+    fn a_file_says_what_a_box_has() {
+        let rights = Rights::of(TEXT).unwrap();
+        assert_eq!(rights.see, ["perkelelabs/tyttyy"]);
         assert!(rights.has("pass", "github/pytty") && rights.has("pass", "apple/team/key"));
-        assert!(rights.has("github", ""));
         for other in ["mail", "github", "github/pytty2", "apple", "apples/key"] {
             assert!(!rights.has("pass", other), "{other}");
         }
+        assert!(!rights.has("run", "ls") && !rights.has("ssh", ""));
+        assert_eq!(Rights::of(TEMPLATE).unwrap(), Rights::default());
+        let all: String = TEMPLATE
+            .lines()
+            .skip(3)
+            .map(|line| format!("{}\n", &line[2..]))
+            .collect();
         assert_eq!(
-            Rights::of(TEXT, "perkelelabs/tyttyy").unwrap().see,
-            ["agents"]
+            Rights::of(&all).unwrap().vm,
+            Some(true),
+            "the examples are right"
         );
-        for none in ["perkelelabs2", "other", "perkele"] {
-            assert_eq!(Rights::of(TEXT, none).unwrap(), Rights::default(), "{none}");
-        }
+    }
+
+    #[test]
+    fn the_nearest_file_says_the_last_word() {
+        let far = Rights::of("internet = false\npasswords = [\"a\"]").unwrap();
+        let near = Rights::of("internet = true\npasswords = [\"b\"]\nvm = true").unwrap();
+        let both = far.clone().and(&near);
+        assert_eq!((both.internet, both.vm), (Some(true), Some(true)));
+        assert_eq!(both.pass, ["a", "b"]);
+        // One that nobody approved cannot open what is closed.
+        let tight = far.and(&near.tight());
+        assert_eq!((tight.internet, tight.vm), (Some(false), Some(true)));
+        assert_eq!(tight.pass, ["a"]);
+    }
+
+    #[test]
+    fn the_web_is_open_unless_it_is_closed() {
+        assert!(Rights::default().reaches("example.org", 443));
+        assert!(!Rights::default().reaches("example.org", 22));
+        let more = Rights::of("hosts = [\"example.org:22\"]").unwrap();
+        assert!(more.reaches("example.org", 22) && more.reaches("other.org", 80));
+        let closed = Rights::of("internet = false\nhosts = [\"*.crates.io\"]").unwrap();
+        assert!(closed.reaches("static.crates.io", 443));
+        assert!(!closed.reaches("example.org", 443));
     }
 
     #[test]
     fn tokens_are_those_of_the_named_accounts() {
-        let text = "[a]\ntoken = [\"github/me\", \"google\"]\n";
-        let rights = Rights::of(text, "a").unwrap();
+        let rights = Rights::of("logins = [\"github/me\", \"google\"]").unwrap();
         for yes in ["github/me", "google", "google/any"] {
             assert!(rights.has("token", yes), "{yes}");
         }
@@ -333,85 +427,51 @@ pass = ["mail"]
     }
 
     #[test]
-    fn the_web_is_open_unless_it_is_closed() {
-        let of = |net: &str| Rights::of(&format!("[a]\nnet = [{net}]"), "a").unwrap();
-        assert!(Rights::default().reaches("example.org", 443));
-        assert!(!Rights::default().reaches("example.org", 22));
-        let more = of("\"example.org:22\"");
-        assert!(more.reaches("example.org", 22) && more.reaches("other.org", 80));
-        let closed = of("\"none\", \"*.crates.io\"");
-        assert!(closed.reaches("static.crates.io", 443));
-        assert!(!closed.reaches("example.org", 443) && !closed.reaches("none.org", 443));
-    }
-
-    #[test]
-    fn a_file_is_named_by_its_path() {
-        let rights = Rights::of("[a]\nfile = [\"/home/me/key\"]", "a").unwrap();
-        assert!(rights.has("file", "/home/me/key"));
-        assert!(!rights.has("file", "/home/me/key2") && !rights.has("pass", "/home/me/key"));
-    }
-
-    #[test]
     fn a_mistake_is_an_error() {
         for wrong in [
-            "pas = [\"a\"]",
-            "pass = \"a\"",
-            "pass = [a]",
-            "pass",
-            "[a/../b]",
-            "[/a]",
-            "see = [\"../.ssh\"]",
-            "see = [\"/etc\"]",
+            "password = [\"a\"]",
+            "passwords = \"a\"",
+            "passwords = [a]",
+            "passwords = [\"a\"",
+            "passwords",
+            "[shop]",
+            "vm = yes",
+            "vm = true\nvm = false",
+            "read = [\"~/.ssh\"]",
+            "read = [\"~/dev/../.ssh\"]",
+            "read = [\"shop\"]",
+            "files = [\"key\"]",
+            "files = [\"~/a/../b\"]",
         ] {
-            assert!(Rights::of(wrong, "a").is_err(), "{wrong}");
+            assert!(Rights::of(wrong).is_err(), "{wrong}");
         }
     }
 
     #[test]
     fn a_new_right_changes_one_line() {
-        let more = add(TEXT, "perkelelabs/pytty", "pass", "new").unwrap();
-        let line = r#"pass = ["github/pytty", "apple/*", "new"]"#;
+        let more = add(TEXT, "pass", "new").unwrap();
+        let line = r#"passwords = ["github/pytty", "apple/*", "new"]"#;
         assert_eq!(
             more,
-            TEXT.replace(r#"pass = ["github/pytty", "apple/*"]"#, line)
+            TEXT.replace(r#"passwords = ["github/pytty", "apple/*"]  # two"#, line)
+        );
+        assert_eq!(add(&more, "pass", "new").unwrap(), more);
+        let more = add(TEXT, "see", "shop").unwrap();
+        assert_eq!(
+            more,
+            TEXT.replace("read = [\n", "read = [\n    \"~/dev/shop\",\n")
         );
         assert_eq!(
-            add(&more, "perkelelabs/pytty", "pass", "new").unwrap(),
-            more
+            Rights::of(&more).unwrap().see,
+            ["shop", "perkelelabs/tyttyy"]
         );
-        let other = add(TEXT, "perkelelabs", "give", "github").unwrap();
-        assert!(
-            Rights::of(&other, "perkelelabs/x")
-                .unwrap()
-                .has("github", "")
+        assert_eq!(
+            add(TEMPLATE, "file", "~/key").unwrap(),
+            format!("{TEMPLATE}files = [\"~/key\"]\n")
         );
-        assert!(!Rights::of(&other, "mail").unwrap().has("github", ""));
-        for wrong in ["a\"]\nnet = [\"*", "a, b", "", "#"] {
-            assert!(add("", "one", "pass", wrong).is_err(), "{wrong}");
+        for wrong in ["a\"]\nhosts = [\"*", "a, b", "", "#"] {
+            assert!(add("", "pass", wrong).is_err(), "{wrong}");
         }
-        let mut more = Rights::default();
-        more.push("net", "a").unwrap();
-        assert!(more.push("nets", "a").is_err());
-        let both = Rights::of("[x]\nnet = [\"b\"]", "x").unwrap().and(&more);
-        assert_eq!(
-            both.all(),
-            [("net", "b".to_owned()), ("net", "a".to_owned())]
-        );
-        let first = add("", "one", "pass", "a").unwrap();
-        assert_eq!(first, "[one]\npass = [\"a\"]\n");
-        assert_eq!(
-            add(&first, "two", "pass", "b").unwrap(),
-            format!("{first}\n[two]\npass = [\"b\"]\n")
-        );
-    }
-
-    #[test]
-    fn the_last_runtime_counts_and_is_no_right() {
-        let text = "[a]\nruntime = [\"vm\"]\n[a/b]\nruntime = [\"podman\"]\n";
-        let of = |directory: &str| Rights::of(text, directory).unwrap();
-        assert_eq!(of("a").runtime.last().unwrap(), "vm");
-        assert_eq!(of("a/b").runtime.last().unwrap(), "podman");
-        assert!(of("a").all().is_empty());
-        assert!(Rights::of("[a]\nruntime = [\"docker\"]", "b").is_err());
+        assert!(add("", "run", "ls").is_err());
     }
 }
