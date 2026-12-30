@@ -2865,14 +2865,56 @@ pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     }
 }
 
-/// The koppis that run, as podman shows `format`. The label finds also those of an older version.
-fn containers(format: &str) -> Result<Vec<String>> {
+/// A koppi that runs.
+#[derive(Debug, PartialEq)]
+struct Running {
+    container: String,
+    project: String,
+    /// The name of its directory in `~/.local/state/koppi/run`.
+    own: String,
+    age: String,
+}
+
+impl Running {
+    /// The name that the user sees and gives.
+    fn short(&self) -> &str {
+        self.container
+            .strip_prefix("koppi-")
+            .unwrap_or(&self.container)
+    }
+}
+
+/// A line of `podman ps`: name, project, own name and age. An older koppi has no labels, only a name.
+fn parse_running(line: &str) -> Option<Running> {
+    let mut parts = line.split('\t');
+    let mut next = || parts.next().unwrap_or_default().to_owned();
+    let (container, project, own, age) = (next(), next(), next(), next());
+    let older = container.strip_prefix("koppi-box-").map(str::to_owned);
+    if project.is_empty() && older.is_none() {
+        return None;
+    }
+    let own = if own.is_empty() {
+        older.unwrap_or_default()
+    } else {
+        own
+    };
+    Some(Running {
+        container,
+        project,
+        own,
+        age,
+    })
+}
+
+fn all_running() -> Result<Vec<Running>> {
+    let label = |key: &str| format!("{{{{.Label \"{key}\"}}}}");
+    let format = format!(
+        "--format={{{{.Names}}}}\t{}\t{}\t{{{{.Status}}}}",
+        label(PROJECT),
+        label(OWN)
+    );
     let out = Command::new("podman")
-        .args([
-            "ps",
-            &format!("--filter=label={PROJECT}"),
-            &format!("--format={format}"),
-        ])
+        .args(["ps", "--filter=name=^koppi-", &format])
         .output()
         .map_err(|err| format!("podman: {err}"))?;
     if !out.status.success() {
@@ -2882,30 +2924,23 @@ fn containers(format: &str) -> Result<Vec<String>> {
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text.lines().map(str::to_owned).collect())
+    Ok(text.lines().filter_map(parse_running).collect())
 }
 
 /// The koppis that run: name, directory and age.
 pub fn running() -> Result<Vec<String>> {
-    let all = containers(&format!(
-        "{{{{.Names}}}}\t{{{{.Label \"{PROJECT}\"}}}}\t{{{{.Status}}}}"
-    ))?;
-    Ok(all
-        .iter()
-        .map(|line| line.strip_prefix("koppi-").unwrap_or(line).to_owned())
-        .collect())
+    let show = |each: &Running| format!("{}\t{}\t{}", each.short(), each.project, each.age);
+    Ok(all_running()?.iter().map(show).collect())
 }
 
 /// Ends one koppi, or `all` of this home: another home can have the same podman.
 pub fn stop(name: &str) -> Result<()> {
     let dir = questions()?;
     let mut count = 0;
-    for line in containers(&format!("{{{{.Names}}}}\t{{{{.Label \"{OWN}\"}}}}"))? {
-        let (container, own) = line.split_once('\t').unwrap_or((&line, ""));
-        let short = container.strip_prefix("koppi-").unwrap_or(container);
-        let is_here = !own.is_empty() && dir.join(own).is_dir();
-        if name == container || name == short || (name == "all" && is_here) {
-            kill(container);
+    for each in all_running()? {
+        let is_here = !each.own.is_empty() && dir.join(&each.own).is_dir();
+        if name == each.container || name == each.short() || (name == "all" && is_here) {
+            kill(&each.container);
             count += 1;
         }
     }
@@ -3372,6 +3407,16 @@ mod tests {
         assert!(ask("do", true).is_err());
         assert!(waiting(&dir).is_empty(), "nothing is left to allow");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_running_koppi_of_an_older_version_is_found() {
+        let new =
+            parse_running("koppi-x-dev-shop-7\t/home/me/dev/shop\tx-7\tUp 2 minutes").unwrap();
+        assert_eq!((new.short(), new.own.as_str()), ("x-dev-shop-7", "x-7"));
+        let old = parse_running("koppi-box-x-7\t\t\tUp 3 hours").unwrap();
+        assert_eq!((old.short(), old.own.as_str()), ("box-x-7", "x-7"));
+        assert_eq!(parse_running("koppi-main\t\t\tUp 3 hours"), None);
     }
 
     #[test]
