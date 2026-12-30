@@ -206,8 +206,13 @@ words, and a line `@~/path` names the guide that your agents read.
 - It answers `net`, `repo` and `run`: yes, no with a reason for the agent, or ask the user. Passwords, logins, files, mail and
   profiles of the browser are always yours, and so is a command that names the settings of koppi.
 - It sees the question, your policy and guide, `.git/config`, the last questions of the project, and the files of the project that
-  the command names. These go to the model. It runs outside as `claude` without tools (through `tokenhub` when that is there).
-- No answer in a minute, an unclear one, or a file that changed meanwhile: you get the question. So do you after 60 in one koppi.
+  the command names. These go to the model. It runs outside.
+- The model is the one with the most quota by `tokenhub recommend`: Claude, Codex or Antigravity. When it fails or needs more than
+  40 seconds, the next one gets the question. Without `tokenhub` it is the first of `claude`, `codex` and `agy` that is there.
+- None of them has a tool that reaches a file, a command or the internet: `claude` runs with an empty list of tools, `codex` without
+  its features for them, and `agy` with an agent that has none. With a false model that tries to run a command, `codex` 0.180 and
+  `agy` refused it. Try this again when a new version changes its tools.
+- No answer of any model, an unclear one, or a file that changed meanwhile: you get the question. So do you after 60 in one koppi.
 - **It is a model, and it can be wrong or be fooled.** It reads what a script says, not all that the script builds or starts, and a
   yes to `run` is outside of the koppi, with your rights. Each answer is in the log as `judge`. Without the file there is no judge.
 - `koppi judge 'run <why> -- <command>'` shows what it would say, and runs nothing.

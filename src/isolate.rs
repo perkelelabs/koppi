@@ -2593,7 +2593,7 @@ fn judged(
     all: &Outside,
     name: &str,
     rest: &str,
-) -> Option<judge::Verdict> {
+) -> Option<(judge::Verdict, &'static str)> {
     if !["net", "repo", "run"].contains(&name) {
         return None;
     }
@@ -2619,8 +2619,9 @@ pub fn try_judge(text: &str) -> Result<()> {
     let shared = shared_tmp(&home, &project);
     let said = judge::judge(&home, &project, &shared, &[], name, rest, || true)
         .ok_or("there is no judge: make ~/.config/koppi/judge.md")?;
-    let (said, why) = said.parts();
-    println!("{said}: {why}");
+    let (verdict, by) = said;
+    let (said, why) = verdict.parts();
+    println!("{said}: {why} ({by})");
     Ok(())
 }
 
@@ -2650,11 +2651,11 @@ fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) 
         .get(&text)
         .is_some_and(|asked| !asked.is_old());
     let mut note = String::new();
-    if !waits && let Some(verdict) = judged(stream, all, name, rest) {
+    if !waits && let Some((verdict, by)) = judged(stream, all, name, rest) {
         let (said, why) = verdict.parts();
         all.log.event(
             "judge",
-            json!({ "what": text, "verdict": said, "why": why }),
+            json!({ "what": text, "verdict": said, "why": why, "by": by }),
         );
         match verdict {
             judge::Verdict::Allow(_) => return Ok(()),

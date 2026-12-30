@@ -6,8 +6,10 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -21,6 +23,29 @@ const LONGEST_FILE: u64 = 48 << 10;
 const MOST_FILES: usize = 8;
 /// Questions of one koppi. After that the user gets them, so that a koppi cannot use up the quota.
 pub const MOST: u32 = 60;
+
+const NAMES: [&str; 3] = ["claude", "codex", "agy"];
+/// The features of codex with a tool. The last tool that stays, `exec`, needs `code_mode_host` and fails without it.
+const CODEX_TOOLS: [&str; 16] = [
+    "shell_tool",
+    "unified_exec",
+    "code_mode_host",
+    "apps",
+    "browser_use",
+    "computer_use",
+    "goals",
+    "multi_agent",
+    "image_generation",
+    "plugins",
+    "remote_plugin",
+    "view_image",
+    "sleep_tool",
+    "tool_suggest",
+    "hooks",
+    "shell_snapshot",
+];
+/// Its agent has no tools. This is for what a later version could add.
+const AGY_SETTINGS: &str = r#"{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","mcp(*)"]}}"#;
 
 const VERDICT: &str = r#"{"type":"object","additionalProperties":false,"required":["verdict","why"],"properties":{"verdict":{"enum":["allow","ask","deny"]},"why":{"type":"string"}}}"#;
 const FOUND: &str = r#"{"type":"object","additionalProperties":false,"required":["new","again"],"properties":{"new":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","title","fix"],"properties":{"kind":{"enum":["missing","guide","permission","bug"]},"title":{"type":"string"},"fix":{"type":"string"}}}},"again":{"type":"array","items":{"type":"integer"}}}}"#;
@@ -91,17 +116,121 @@ fn clean(text: &str, most: usize) -> String {
     text.chars().map(one).take(most).collect()
 }
 
-/// What the model said, in the JSON of `claude`.
-fn answer(out: &[u8]) -> Result<Value> {
-    let all: Value = serde_json::from_slice(out).map_err(|_| "it gave no JSON")?;
-    if all["is_error"] != false {
-        return Err("it failed".into());
+/// What the model said, in the output of its program.
+fn answer(name: &str, out: &[u8]) -> Result<Value> {
+    let text = String::from_utf8_lossy(out);
+    let text = if name == "codex" {
+        text.into_owned()
+    } else {
+        let all: Value = serde_json::from_str(&text).map_err(|_| "it gave no JSON")?;
+        let (is_fine, key) = match name {
+            "claude" => (all["is_error"] == false, "result"),
+            _ => (all["status"] == "SUCCESS", "response"),
+        };
+        if !is_fine {
+            return Err("it failed".into());
+        }
+        if all["structured_output"].is_object() {
+            return Ok(all["structured_output"].clone());
+        }
+        all[key].as_str().ok_or("it said nothing")?.to_owned()
+    };
+    let text = text.trim();
+    let bare = text
+        .strip_prefix("```json")
+        .and_then(|text| text.strip_suffix("```"))
+        .unwrap_or(text);
+    // One object and nothing else: a second answer would make it unclear.
+    match serde_json::from_str::<Value>(bare) {
+        Ok(value) if value.is_object() => Ok(value),
+        _ => Err("its answer is no JSON".into()),
     }
-    if all["structured_output"].is_object() {
-        return Ok(all["structured_output"].clone());
+}
+
+/// The programs in the order of `tokenhub recommend --json`, which says the one with the most quota first. Those
+/// that it does not name come last.
+fn order(text: &str) -> Vec<&'static str> {
+    fn look(value: &Value, out: &mut Vec<&'static str>) {
+        match value {
+            Value::String(text) => {
+                let known = NAMES.into_iter().find(|name| name == text);
+                out.extend(known.filter(|name| !out.contains(name)));
+            }
+            Value::Array(all) => all.iter().for_each(|each| look(each, out)),
+            Value::Object(all) => all.values().for_each(|each| look(each, out)),
+            _ => {}
+        }
     }
-    let text = all["result"].as_str().ok_or("it said nothing")?;
-    serde_json::from_str(text).map_err(|_| "its answer is no JSON".into())
+    let mut out = Vec::new();
+    look(&serde_json::from_str(text).unwrap_or_default(), &mut out);
+    for name in NAMES {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The arguments with which a program has no tool that reaches a file, a command or the internet. Tried with a false
+/// model that calls them: see docs/isolation.md. `dir` has `rules`, `schema` and the agent of agy.
+fn arguments(name: &str, dir: &Path, rules: &str, schema: &str, input: &str) -> Vec<String> {
+    let own = |all: &[&str]| -> Vec<String> { all.iter().map(|each| (*each).to_owned()).collect() };
+    match name {
+        "claude" => own(&[
+            "-p",
+            "--model",
+            "opus",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+            "--json-schema",
+            schema,
+            "--system-prompt",
+            rules,
+        ]),
+        "codex" => {
+            let mut out = own(&[
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--sandbox",
+                "read-only",
+                "--web-search",
+                "disabled",
+                "--no-subagents",
+            ]);
+            for tool in CODEX_TOOLS {
+                out.extend(own(&["--disable", tool]));
+            }
+            out.extend([
+                "-c".into(),
+                format!("model_instructions_file={}", json!(dir.join("rules"))),
+                "--output-schema".into(),
+                dir.join("schema").to_string_lossy().into_owned(),
+                "-".into(),
+            ]);
+            out
+        }
+        _ => own(&[
+            "--no-server",
+            "--agent",
+            "koppi-judge",
+            "--disable-slash-commands",
+            "--output-format",
+            "json",
+            "--settings",
+            AGY_SETTINGS,
+            "-p",
+            input,
+        ]),
+    }
 }
 
 fn verdict(value: &Value) -> Verdict {
@@ -282,50 +411,29 @@ fn named(project: &Path, shared: &Path, command: &str) -> Vec<(String, String)> 
     out
 }
 
-/// One answer of the model. `goes_on` is asked all the time, and ends it with false.
-fn model(
-    home: &Path,
-    rules: &str,
-    schema: &str,
-    input: &Value,
+fn is_there(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+/// What a program says, if it ends in time. `goes_on` is asked all the time, and ends it with false.
+fn output(
+    command: &mut Command,
+    input: String,
     longest: Duration,
-    mut goes_on: impl FnMut() -> bool,
-) -> Result<Value> {
-    let failed = |err: std::io::Error| err.to_string();
-    let empty = home.join(".local/state/koppi/judge");
-    fs::create_dir_all(&empty).map_err(failed)?;
-    let has_hub = std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("tokenhub").is_file()));
-    let mut command = if has_hub {
-        let mut command = Command::new("tokenhub");
-        command.args(["run", "claude", "--auto", "--quiet", "--"]);
-        command
-    } else {
-        Command::new("claude")
-    };
+    goes_on: &mut impl FnMut() -> bool,
+) -> Result<Vec<u8>> {
     let mut child = command
-        .args([
-            "-p",
-            "--model",
-            "opus",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-        ])
-        .args(["--setting-sources", "", "--no-session-persistence"])
-        .args(["--output-format", "json", "--json-schema", schema])
-        .args(["--system-prompt", rules])
-        .env_remove("CLAUDECODE")
-        .current_dir(empty)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Its helpers end with it.
+        .process_group(0)
         .spawn()
-        .map_err(|err| format!("claude: {err}"))?;
+        .map_err(|err| err.to_string())?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-    let text = input.to_string();
     // In threads: a model that hangs must not hold the question.
-    std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(text.as_bytes())));
+    std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(input.as_bytes())));
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut out = Vec::new();
@@ -343,13 +451,84 @@ fn model(
         }
     };
     if out.is_err() {
-        let _ = child.kill();
+        // SAFETY: a plain call. The child is not waited for yet, so the group is still its own.
+        unsafe { libc::kill(-(child.id().cast_signed()), libc::SIGKILL) };
     }
     let _ = child.wait();
-    answer(&out?)
+    Ok(out?)
 }
 
-/// What the judge says of a question. None: there is no judge.
+/// One answer: of the program with the most quota, or else of the next one. `longest` is for each.
+fn model(
+    home: &Path,
+    rules: &str,
+    schema: &str,
+    input: &Value,
+    longest: Duration,
+    mut goes_on: impl FnMut() -> bool,
+) -> Result<(&'static str, Value)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    // Closed for koppis, also for one of the whole home.
+    let dir = home.join(".local/state/koppi/judge").join(own);
+    let rules = format!(
+        "{rules}\n\nAnswer with one JSON object of this schema and nothing else:\n{schema}\n"
+    );
+    let agent = "---\nname: koppi-judge\ndescription: Answers one question\ntools: []\nexcludeDefaultComponents: true\n---\n";
+    let agents = dir.join(".agents/agents");
+    fs::create_dir_all(&agents)
+        .and_then(|()| fs::write(dir.join("rules"), &rules))
+        .and_then(|()| fs::write(dir.join("schema"), schema))
+        .and_then(|()| fs::write(agents.join("koppi-judge.md"), format!("{agent}{rules}")))
+        .map_err(|err| format!("{}: {err}", dir.display()))?;
+    // The programs can put a file in the place of `@path`: the text of an agent must not get one in.
+    let input = input.to_string().replace('@', "\\u0040");
+    let has_hub = is_there("tokenhub");
+    let names = if has_hub {
+        let mut recommend = Command::new("tokenhub");
+        recommend.args(["recommend", "--json"]).args(NAMES);
+        let said = output(
+            &mut recommend,
+            String::new(),
+            Duration::from_secs(5),
+            &mut goes_on,
+        );
+        order(&String::from_utf8_lossy(&said.unwrap_or_default()))
+    } else {
+        NAMES.into_iter().filter(|name| is_there(name)).collect()
+    };
+    let mut wrong = vec!["no model is there".to_owned()];
+    let mut found = None;
+    for name in names {
+        let mut command = Command::new(if has_hub { "tokenhub" } else { name });
+        if has_hub {
+            command.args(["run", name, "--auto", "--quiet", "--"]);
+        }
+        command
+            .args(arguments(name, &dir, &rules, schema, &input))
+            .env_remove("CLAUDECODE")
+            .current_dir(&dir);
+        let said = output(&mut command, input.clone(), longest, &mut goes_on);
+        match said.and_then(|out| answer(name, &out)) {
+            Ok(value) => {
+                found = Some((name, value));
+                break;
+            }
+            Err(why) => wrong.push(format!("{name}: {why}")),
+        }
+        if !goes_on() {
+            break;
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    found.ok_or_else(|| wrong.split_off(usize::from(wrong.len() > 1)).join(", "))
+}
+
+/// What the judge says of a question. And who said it. None: there is no judge.
 pub fn judge(
     home: &Path,
     project: &str,
@@ -358,7 +537,7 @@ pub fn judge(
     kind: &str,
     what: &str,
     goes_on: impl FnMut() -> bool,
-) -> Option<Verdict> {
+) -> Option<(Verdict, &'static str)> {
     let (policy, guide) = policy(home)?;
     let dir = Path::new(project);
     let (why, command) = match kind {
@@ -371,7 +550,7 @@ pub fn judge(
         Vec::new()
     };
     if let Some(why) = for_user(kind, command, &files) {
-        return Some(Verdict::Ask(why.into()));
+        return Some((Verdict::Ask(why.into()), "koppi"));
     }
     let input = json!({
         "policy": policy,
@@ -387,16 +566,20 @@ pub fn judge(
         JUDGE,
         VERDICT,
         &input,
-        Duration::from_secs(60),
+        Duration::from_secs(40),
         goes_on,
     );
     Some(match said {
         // The koppi can write to them while the model reads.
-        Ok(_) if kind == "run" && named(dir, shared, command) != files => {
-            Verdict::Ask("its files changed while the judge read them".into())
-        }
-        Ok(value) => verdict(&value),
-        Err(why) => Verdict::Ask(format!("the judge did not answer: {why}")),
+        Ok(_) if kind == "run" && named(dir, shared, command) != files => (
+            Verdict::Ask("its files changed while the judge read them".into()),
+            "koppi",
+        ),
+        Ok((name, value)) => (verdict(&value), name),
+        Err(why) => (
+            Verdict::Ask(format!("the judge did not answer: {why}")),
+            "koppi",
+        ),
     })
 }
 
@@ -451,7 +634,7 @@ pub fn learn(home: &Path, project: &str, log: &Path) -> Result<()> {
     let input = json!({
         "project": project, "policy": policy, "guide": guide, "notes": known, "log": lines,
     });
-    let found = model(
+    let (_, found) = model(
         home,
         REVIEW,
         FOUND,
@@ -506,9 +689,26 @@ mod tests {
             assert_eq!(of(text).parts().0, "ask", "{text}");
         }
         let good = br#"{"is_error":false,"result":"{\"verdict\":\"deny\"}"}"#;
-        assert_eq!(answer(good).unwrap()["verdict"], "deny");
+        assert_eq!(answer("claude", good).unwrap()["verdict"], "deny");
+        let agy = br#"{"status":"SUCCESS","response":"```json\n{\"verdict\":\"deny\"}\n```\n"}"#;
+        assert_eq!(answer("agy", agy).unwrap()["verdict"], "deny");
+        assert_eq!(
+            answer("codex", b"{\"verdict\":\"ask\"}\n").unwrap()["verdict"],
+            "ask"
+        );
+        let two = b"{\"verdict\":\"deny\"}\n{\"verdict\":\"allow\"}";
+        assert!(answer("codex", two).is_err() && answer("agy", good).is_err());
         for bad in [&b"allow"[..], b"{}", br#"{"is_error":true,"result":"{}"}"#] {
-            assert!(answer(bad).is_err());
+            assert!(answer("claude", bad).is_err());
+        }
+    }
+
+    #[test]
+    fn the_one_with_the_most_quota_comes_first() {
+        let text = r#"[{"provider":"codex","left":80},{"provider":"claude","left":3}]"#;
+        assert_eq!(order(text), ["codex", "claude", "agy"]);
+        for other in ["", "no hub", r#"{"claude":1,"agy":2}"#] {
+            assert_eq!(order(other), NAMES);
         }
     }
 
