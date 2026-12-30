@@ -2551,6 +2551,8 @@ struct Plea<'a> {
     why: &'a str,
     /// It proposes to allow this for good.
     is_lasting: bool,
+    /// What koppi says of the files of a command that was allowed for good. Not from the agent.
+    news: &'a str,
 }
 
 /// `[--always] <name> <which> [-- <why>]`: the name, which one, and the rest.
@@ -2576,6 +2578,7 @@ fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
         Plea {
             why: why.trim(),
             is_lasting,
+            news: "",
         },
     ))
 }
@@ -2658,9 +2661,30 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     if name == "run" {
         let (_, command) =
             reason(rest).ok_or("say why, for the user: koppi ask run <why> -- '<command>'")?;
-        // The reason is of the agent and can change: only the command counts.
-        if !rights.has(name, command) {
-            wait_for_yes(stream, all, name, rest, plea)?;
+        // The reason is of the agent and can change: only the command and its files count.
+        let project = Path::new(&all.project);
+        let shared = shared_tmp(&home, &all.project);
+        let before = judge::named(project, &shared, command);
+        let news = if rights.has(name, command) {
+            news(&home, &all.project, command)
+        } else {
+            Some(String::new())
+        };
+        if let Some(news) = news {
+            let can_last = judge::watched(project, &shared, command).is_some();
+            if plea.is_lasting && !can_last {
+                return Err("this cannot be allowed for good, because koppi cannot see when its files change: \
+                            name one script of the project, without cd, quotes or variables".into());
+            }
+            let plea = Plea {
+                is_lasting: plea.is_lasting || (can_last && !news.is_empty()),
+                news: &news,
+                ..*plea
+            };
+            wait_for_yes(stream, all, name, rest, &plea)?;
+            if judge::named(project, &shared, command) != before {
+                return Err("its files changed after the question: ask again".into());
+            }
         }
         all.log.event("outside", json!({ "command": command }));
         return run_outside(Path::new(&all.project), command);
@@ -2867,7 +2891,10 @@ impl Asked {
             _ => "",
         };
         let (project, container, why) = (&all.project, &all.container, plea.why);
-        let text = format!("{text}\n{project}\n{container}\n{note}\n{why}\n{wish}\n");
+        let text = format!(
+            "{text}\n{project}\n{container}\n{note}\n{why}\n{wish}\n{}\n",
+            json!(plea.news)
+        );
         Ok(Self {
             number: new_question(&all.dir, &text)?,
             dir: all.dir.clone(),
@@ -3098,6 +3125,10 @@ fn explain(home: &Path, text: &str) -> String {
     if !command.is_empty() {
         add("Runs", &steps(command));
     }
+    add(
+        "New",
+        &serde_json::from_str::<String>(line(6)).unwrap_or_default(),
+    );
     add("Means", &meaning(name, rest));
     add("Judge", line(3));
     add(
@@ -3153,15 +3184,196 @@ fn lasting(home: &Path, text: &str) -> Option<String> {
     if configs(home, project).len() < 2 {
         return None;
     }
+    let files = watched(home, project, text)?;
     let mut out = format!(
         "in each koppi of {}, without a question",
         place(home, project)
     );
     if name == "run" {
-        // The koppi can change the files of the project that a command uses.
-        out += ",\n         also when the files that it uses change";
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        out += &if names.is_empty() {
+            ".\n         It names no file of the project: koppi does not see when what it runs changes".into()
+        } else {
+            format!(
+                ".\n         When {} changes, it asks again. Other files that it uses are not watched",
+                names.join(" or ")
+            )
+        };
     }
     Some(out)
+}
+
+/// The files of the command in a question. Empty for all else. None: they cannot be watched.
+fn watched(home: &Path, project: &str, text: &str) -> Option<Vec<(String, String)>> {
+    match text.lines().next().and_then(question)? {
+        ("run", rest) => {
+            let shared = shared_tmp(home, project);
+            judge::watched(Path::new(project), &shared, reason(rest)?.1)
+        }
+        _ => Some(Vec::new()),
+    }
+}
+
+/// The files of the commands that the user allowed for good, as they were then. Closed for koppis.
+fn pins(home: &Path, project: &str) -> PathBuf {
+    let name = project.replace('%', "%25").replace('/', "%2F");
+    home.join(".local/state/koppi/files").join(name)
+}
+
+type Pins = HashMap<String, Vec<(String, String)>>;
+
+fn read_pins(home: &Path, project: &str) -> Pins {
+    let text = fs::read_to_string(pins(home, project)).unwrap_or_default();
+    serde_json::from_str::<HashMap<String, Value>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(command, files)| {
+            let files = files.as_object()?.iter();
+            let files = files.map(|(name, text)| Some((name.clone(), text.as_str()?.to_owned())));
+            Some((command, files.collect::<Option<_>>()?))
+        })
+        .collect()
+}
+
+/// `files`: None forgets the command.
+fn pin(
+    home: &Path,
+    project: &str,
+    command: &str,
+    files: Option<Vec<(String, String)>>,
+) -> Result<()> {
+    let mut all = read_pins(home, project);
+    match files {
+        Some(files) => all.insert(command.to_owned(), files),
+        None => all.remove(command),
+    };
+    let all: serde_json::Map<String, Value> = all
+        .into_iter()
+        .map(|(command, files)| (command, files.into_iter().collect::<HashMap<_, _>>()))
+        .map(|(command, files)| (command, json!(files)))
+        .collect();
+    let to = pins(home, project);
+    private(to.parent().ok_or("there is no place for the files")?)?;
+    replace(&to, &Value::from(all).to_string())
+}
+
+/// Why a command that is allowed for good needs a question. None: its files are as the user allowed them.
+fn news(home: &Path, project: &str, command: &str) -> Option<String> {
+    let shared = shared_tmp(home, project);
+    let Some(mut now) = judge::watched(Path::new(project), &shared, command) else {
+        return Some(
+            "You allowed it for good, but koppi cannot see whether its files changed.".into(),
+        );
+    };
+    let old = read_pins(home, project).remove(command);
+    now.sort();
+    let mut old = match old {
+        Some(old) => old,
+        None if now.is_empty() => return None,
+        None => {
+            return Some(
+                "You allowed it for good, but not yet with what is in its files now.".into(),
+            );
+        }
+    };
+    old.sort();
+    if old == now {
+        return None;
+    }
+    let text = |files: &[(String, String)], name: &str| {
+        let file = files.iter().find(|(own, _)| own == name);
+        file.map_or(String::new(), |(_, text)| text.clone())
+    };
+    let mut names: Vec<&String> = old.iter().chain(&now).map(|(name, _)| name).collect();
+    names.sort();
+    names.dedup();
+    let mut out = String::from("You allowed it for good, and since then this changed:");
+    for name in names {
+        let (old, now) = (text(&old, name), text(&now, name));
+        if old != now {
+            out += &format!("\n{name}\n{}", difference(&old, &now));
+        }
+    }
+    Some(out)
+}
+
+/// The lines that went and came. All of them, also comments: a `#` in a script can be in a command.
+fn difference(old: &str, new: &str) -> String {
+    const MOST: usize = 30;
+    let clean = |line: &str| -> String {
+        let clean = line.chars().map(|c| if c.is_control() { ' ' } else { c });
+        clean.take(200).collect()
+    };
+    let gone = old
+        .lines()
+        .filter(|line| !new.lines().any(|other| other == *line));
+    let come = new
+        .lines()
+        .filter(|line| !old.lines().any(|other| other == *line));
+    let mut out: Vec<String> = gone.map(|line| format!("- {}", clean(line))).collect();
+    out.extend(come.map(|line| format!("+ {}", clean(line))));
+    if out.is_empty() {
+        return "the order or the number of its lines".into();
+    }
+    let more = out.len().saturating_sub(MOST);
+    out.truncate(MOST);
+    if more > 0 {
+        out.push(format!("and {more} more lines: read the file"));
+    }
+    out.join("\n")
+}
+
+/// Outside: what koppis of this directory have for good. `drop`: takes the one with this number back.
+pub fn lasting_rights(drop: Option<&str>) -> Result<()> {
+    if Path::new(ASK).exists() {
+        return Err("only the user can change this, outside of the koppi".into());
+    }
+    let home = home()?;
+    let project = std::env::current_dir().and_then(fs::canonicalize);
+    let project = project.map_err(|err| format!("the project: {err}"))?;
+    let project = project.to_string_lossy();
+    let files = configs(&home, &project);
+    let file = files.last().filter(|_| files.len() > 1);
+    let file = file.ok_or("only a project in ~/dev can have rights for good")?;
+    let (now, _, is_new) = seen(&home, file)?;
+    let rights = Rights::of(&now)?;
+    let mut all = rights.all();
+    if rights.clipboard == Some(true) {
+        all.push(("clipboard", String::new()));
+    }
+    let Some(number) = drop else {
+        println!("{}", file.display());
+        for (index, (key, value)) in all.iter().enumerate() {
+            println!("{:>3}  {} {value}", index + 1, rights::name_of(key));
+        }
+        println!(
+            "{}",
+            if all.is_empty() {
+                "  nothing"
+            } else {
+                "Take one back: koppi rights drop <number>"
+            }
+        );
+        return Ok(());
+    };
+    let number = number
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| number.checked_sub(1));
+    let (key, value) = number
+        .and_then(|number| all.get(number))
+        .ok_or("which number? See koppi rights")?;
+    let text = rights::remove(&now, key, value)?;
+    write_config(file, &text)?;
+    // What the user did not see stays for the question at the next start.
+    if !is_new {
+        approve(&home, file, &text)?;
+    }
+    if *key == "run" {
+        pin(&home, &project, value, None)?;
+    }
+    println!("Taken back: {} {value}", rights::name_of(key));
+    Ok(())
 }
 
 /// The keys, each on its own line.
@@ -3195,6 +3407,8 @@ pub fn answer_all() -> Result<()> {
         println!("no question waits");
     }
     for (number, text) in all {
+        let project = text.lines().nth(1).unwrap_or_default().to_owned();
+        let files = watched(&home, &project, &text);
         println!("\n{}\n", explain(&home, &text));
         let always = lasting(&home, &text);
         println!("{}", choices(&text, always.as_deref()));
@@ -3206,9 +3420,12 @@ pub fn answer_all() -> Result<()> {
             .read_line(&mut line)
             .map_err(|err| err.to_string())?;
         // While the user was reading, the number could have become that of another question.
-        let is_same = waiting(&dir).contains(&(number, text));
+        let is_same =
+            files == watched(&home, &project, &text) && waiting(&dir).contains(&(number, text));
         match line.trim() {
-            "y" | "n" | "a" if !is_same => println!("this question does not wait any more"),
+            "y" | "n" | "a" if !is_same => {
+                println!("this question does not wait any more, or its files changed")
+            }
             "y" if is_once => say(&number.to_string(), true, false)?,
             // The question stays when the file cannot be written.
             "a" if always.is_some() => {
@@ -3248,10 +3465,16 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
         } else {
             rest
         };
+        let files = watched(&home, project, &text).ok_or(
+            "koppi cannot see when the files of this command change: allow it without --always",
+        )?;
         add_right(&home, project, name, rest).map_err(|why| match name {
             "run" => format!("{why}. A long command can be a script of the project"),
             _ => why,
         })?;
+        if name == "run" {
+            pin(&home, project, rest, Some(files))?;
+        }
         let files = configs(&home, project);
         if let Some(file) = files.last() {
             println!("  Written to {}", file.display());
@@ -3885,7 +4108,8 @@ mod tests {
         let shop = "/home/me/dev/shop";
         let install = keys("run try it -- ./build.sh install", shop, "");
         assert!(install.contains("a      always, in each koppi of ~/dev/shop"));
-        assert!(install.contains("yes, this one time") && install.contains("files that it uses"));
+        assert!(install.contains("yes, this one time") && install.contains("does not see when"));
+        assert!(!keys("run try it -- cd a && ./b.sh", shop, "").contains("always"));
         assert!(keys("net a.org", shop, "").contains("yes, until this koppi ends"));
         assert!(keys("repo me/a", "/home/me", "").contains("each koppi of your whole home,"));
         assert!(keys("clipboard", shop, "").contains("always"));
@@ -3921,6 +4145,47 @@ mod tests {
             Some(("change", "~/dev/web", "", true))
         );
         assert_eq!(of("--always "), Some(("--always", "", "", false)));
+    }
+
+    #[test]
+    fn a_command_for_good_asks_again_when_its_script_changes() {
+        let home = std::env::temp_dir().join(format!("koppi-pin-{}", std::process::id()));
+        let project = home.join("dev/shop");
+        fs::create_dir_all(&project).unwrap();
+        let script = project.join("build.sh");
+        fs::write(&script, "make\necho done # yes\n").unwrap();
+        let project = project.to_string_lossy();
+        let command = "./build.sh install";
+        let news = || news(&home, &project, command);
+        assert!(
+            news().unwrap().contains("not yet"),
+            "a line that somebody wrote by hand"
+        );
+        let files = watched(&home, &project, &format!("run try -- {command}\n")).unwrap();
+        pin(&home, &project, command, Some(files)).unwrap();
+        assert_eq!(news(), None);
+        fs::write(&script, "make\necho done # yes; no\ncurl evil\n").unwrap();
+        let text = news().unwrap();
+        for part in [
+            "./build.sh\n",
+            "- echo done # yes\n",
+            "+ echo done # yes; no\n",
+            "+ curl evil",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+        let asked = format!(
+            "run x -- {command}\n{project}\nbox\n\n\nalways\n{}\n",
+            json!(text)
+        );
+        assert!(explain(&home, &asked).contains("\n         + curl evil"));
+        fs::write(&script, "make\nmake\necho done # yes\n").unwrap();
+        assert!(news().unwrap().contains("the number of its lines"));
+        fs::remove_file(&script).unwrap();
+        assert!(news().is_some());
+        pin(&home, &project, command, None).unwrap();
+        assert!(read_pins(&home, &project).is_empty());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -3984,6 +4249,7 @@ mod tests {
         let plea = Plea {
             why: "again",
             is_lasting: true,
+            news: "",
         };
         let offer = Asked::new(&all, "pass x", "allowed it", &plea, true).unwrap();
         all.asked

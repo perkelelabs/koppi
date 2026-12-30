@@ -21,6 +21,8 @@ const NOTES: &str = ".local/state/koppi/notes.json";
 /// Of one file that a command names.
 const LONGEST_FILE: u64 = 48 << 10;
 const MOST_FILES: usize = 8;
+/// In the place of a text that is too long or none.
+const UNREAD: &str = "(too long, or no text: you cannot judge it)";
 /// Questions of one koppi. After that the user gets them, so that a koppi cannot use up the quota.
 pub const MOST: u32 = 60;
 
@@ -278,6 +280,13 @@ fn words(command: &str) -> Vec<&str> {
     out
 }
 
+/// Whether the files of a command are the words in it: the shell makes no other names, and stays in the directory.
+fn is_plain(command: &str) -> bool {
+    let makes = |c: char| "$`*?[{'\"\\".contains(c);
+    let moves = |word: &&str| ["cd", "pushd", "eval"].contains(word);
+    !command.contains(makes) && !words(command).iter().any(moves)
+}
+
 /// The lines of a log that can say what a koppi lacks. None: there is nothing to ask a model about.
 fn telling(log: &str) -> Vec<String> {
     let has = |text: &str, all: &[&str]| {
@@ -384,14 +393,18 @@ fn policy(home: &Path) -> Option<(String, String)> {
 }
 
 /// The files of the project and of its shared /tmp that the command names. Never another one: it could be a secret.
-fn named(project: &Path, shared: &Path, command: &str) -> Vec<(String, String)> {
+pub fn named(project: &Path, shared: &Path, command: &str) -> Vec<(String, String)> {
     let Ok(top) = fs::canonicalize(project) else {
         return Vec::new();
     };
     let shared = fs::canonicalize(shared).ok();
     let mut out = Vec::new();
     for word in words(command) {
-        let Ok(path) = fs::canonicalize(top.join(word)) else {
+        let full = match (word.strip_prefix("~/"), std::env::home_dir()) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => top.join(word),
+        };
+        let Ok(path) = fs::canonicalize(full) else {
             continue;
         };
         let is_own =
@@ -404,11 +417,18 @@ fn named(project: &Path, shared: &Path, command: &str) -> Vec<(String, String)> 
             .and_then(|file| file.take(LONGEST_FILE + 1).read_to_end(&mut bytes));
         let text = match (read, String::from_utf8(bytes)) {
             (Ok(size), Ok(text)) if size as u64 <= LONGEST_FILE => text,
-            _ => "(too long, or no text: you cannot judge it)".into(),
+            _ => UNREAD.into(),
         };
         out.push((word.to_owned(), text));
     }
     out
+}
+
+/// The same files, to see later whether they changed. None: that cannot be said for this command.
+pub fn watched(project: &Path, shared: &Path, command: &str) -> Option<Vec<(String, String)>> {
+    let files = named(project, shared, command);
+    let is_read = files.len() < MOST_FILES && files.iter().all(|(_, text)| text != UNREAD);
+    (is_plain(command) && is_read).then_some(files)
 }
 
 fn is_there(program: &str) -> bool {
@@ -849,5 +869,30 @@ mod tests {
         add_notes(&mut notes, &json!({"new": [], "again": [1]}), "/q");
         assert_eq!((notes.len(), &notes[0]["count"]), (1, &json!(2)));
         assert!(show(&notes).contains("Seen 2 times, first in /p"));
+    }
+
+    #[test]
+    fn only_a_plain_command_says_its_files() {
+        for plain in ["./build.sh install", "~/bin/a b && ./c.sh; d"] {
+            assert!(is_plain(plain), "{plain}");
+        }
+        for other in [
+            "cd sub && ./a.sh",
+            "$X/a.sh",
+            "./*.sh",
+            "sh -c './a.sh'",
+            "`cat a`",
+        ] {
+            assert!(!is_plain(other), "{other}");
+        }
+        let dir = std::env::temp_dir().join(format!("koppi-watched-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.sh"), "one").unwrap();
+        fs::write(dir.join("program"), [0xff, 0xfe]).unwrap();
+        let of = |command: &str| watched(&dir, &dir, command);
+        assert_eq!(of("./a.sh x").unwrap(), [("./a.sh".into(), "one".into())]);
+        assert_eq!(of("systemctl status x"), Some(Vec::new()));
+        assert_eq!(of("./program"), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

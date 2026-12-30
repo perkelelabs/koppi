@@ -63,6 +63,7 @@ Usage:
   koppi asks                     the questions that wait
   koppi allow                    show each question and answer it
   koppi allow|deny <number>      answer one (allow --always: write it to koppi.toml)
+  koppi rights [drop <number>]   what koppis of this directory have for good, or take one back
   koppi judge <question>         try the judge, which answers for you: 'net example.org' or
                                  'run <why> -- <command>' (needs ~/.config/koppi/judge.md)
   koppi notes [look]             what koppis lack, as the judge read in their logs (look: read the
@@ -163,7 +164,9 @@ fn run(words: &[&str]) -> Result<()> {
         }
         ["clipboard", args @ ..] => clipboard::paste(args),
         ["copy", args @ ..] => clipboard::copy(args),
-        ["rights"] => isolate::ask(&["rights"]),
+        ["rights"] if std::env::var_os("KOPPI").is_some() => isolate::ask(&["rights"]),
+        ["rights"] => isolate::lasting_rights(None),
+        ["rights", "drop", number] => isolate::lasting_rights(Some(number)),
         ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
         ["asks"] => isolate::asks(),
         ["judge", rest @ ..] if !rest.is_empty() => isolate::try_judge(&rest.join(" ")),

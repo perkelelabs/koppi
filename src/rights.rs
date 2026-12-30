@@ -301,6 +301,38 @@ pub fn add(text: &str, key: &str, value: &str) -> Result<String, String> {
     Ok(lines.join("\n") + "\n")
 }
 
+/// `text` without one right.
+pub fn remove(text: &str, key: &str, value: &str) -> Result<String, String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let entry = entries(text)?.into_iter().find(|entry| entry.key == key);
+    let entry = entry.ok_or("this right is not there")?;
+    let Value::List(values) = entry.value else {
+        lines.drain(entry.first..=entry.last);
+        return Ok(lines.join("\n") + "\n");
+    };
+    let left: Vec<String> = values
+        .iter()
+        .filter(|each| inside(key, each) != value)
+        .map(|each| format!("\"{each}\""))
+        .collect();
+    if left.len() == values.len() {
+        return Err("this right is not there".into());
+    }
+    let (name, _) = LISTS
+        .into_iter()
+        .find(|(_, own)| *own == key)
+        .ok_or("this is no right")?;
+    let line = (!left.is_empty()).then(|| format!("{name} = [{}]", left.join(", ")));
+    lines.splice(entry.first..=entry.last, line);
+    Ok(lines.join("\n") + "\n")
+}
+
+/// The name of a right in the file.
+pub fn name_of(key: &str) -> &str {
+    let own = LISTS.into_iter().find(|(_, own)| *own == key);
+    own.map_or(key, |(name, _)| name)
+}
+
 enum Value {
     Switch(bool),
     List(Vec<String>),
@@ -464,6 +496,18 @@ internet = false
         let tight = far.and(&near.tight());
         assert_eq!((tight.internet, tight.vm), (Some(false), Some(true)));
         assert_eq!(tight.pass, ["a"]);
+    }
+
+    #[test]
+    fn a_right_can_go_again() {
+        let text =
+            "# a\nrepos = [\"me/a\", \"me/b\"]\nread = [\n  \"~/dev/web\",\n]\nclipboard = true\n";
+        let text = remove(text, "repo", "me/a").unwrap();
+        assert!(text.contains("repos = [\"me/b\"]\n"));
+        let text = remove(&text, "see", "web").unwrap();
+        let text = remove(&text, "clipboard", "").unwrap();
+        assert_eq!(remove(&text, "repo", "me/b").unwrap(), "# a\n");
+        assert!(remove(&text, "repo", "me/c").is_err() && remove(&text, "pass", "a").is_err());
     }
 
     #[test]

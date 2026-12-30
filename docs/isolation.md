@@ -183,10 +183,13 @@ koppi ask write ~/dev/shop-docs -- the docs change with the code
   such as to sign with a key or to install into the browser: the key stays outside. The command can use
   files that the koppi wrote, so a yes trusts these too.
 - "Always" writes the command to `commands`, and from then on it runs without a question, such as an install that you want after
-  each change. It counts word for word, with any reason, and each run is in the log as `outside`. **What the command runs is not
-  fixed**: the agent can change a script of the project and what it builds, and these run with your rights. So say always only in a
-  project where you trust the agent that much, or name a script that the koppi cannot change, outside of the project. A line in the
-  file of the computer or in a directory above is for all projects below it. A command with one of `" # , [ ] \` cannot be in
+  each change. It counts word for word, with any reason, and each run is in the log as `outside`. Koppi keeps the files
+  of the project and of its shared `/tmp` that the command names, as they are when you say always. **When one of them changes, it
+  asks again** and shows what changed. The judge can allow the new one for this time. What these files use is not watched, such
+  as the source that a build script builds: say always only where you trust the agent that much. A command with `cd`, quotes,
+  variables or `*`, or with a program of the project that is no text, can hide its files and is only for one time.
+- `koppi rights` outside, in the project, shows what is there for good, and `koppi rights drop <number>` takes one back at once.
+- A line in the file of the computer or in a directory above is for all projects below it. A command with one of `" # , [ ] \` cannot be in
   the list: make it a script.
 - A question stays for 30 minutes, also when the command that asked is gone. The same command again gets the answer.
 
