@@ -304,7 +304,11 @@ pub fn close_kernel() -> Result<(), String> {
         for dir in /proc/sys /proc/sysrq-trigger /proc/irq /proc/bus; do
             [ ! -e \"$dir\" ] || { mount --bind \"$dir\" \"$dir\" && mount -o remount,bind,ro \"$dir\"; } || exit 1
         done
-        mount -o remount,ro /sys && mount -t tmpfs -o mode=1777,nosuid,nodev tmp /tmp",
+        # The directory of /tmp that the computer has too stays, on the new /tmp.
+        own=${KOPPI_TMP:-} is=
+        [ -z \"$own\" ] || { mkdir -p /run/koppi-tmp && mount --bind \"$own\" /run/koppi-tmp && is=1; }
+        mount -o remount,ro /sys && mount -t tmpfs -o mode=1777,nosuid,nodev tmp /tmp || exit 1
+        [ -z \"$is\" ] || { mkdir \"$own\" && mount --bind /run/koppi-tmp \"$own\" && umount /run/koppi-tmp; }",
         &[],
     )
 }

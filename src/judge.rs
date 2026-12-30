@@ -254,17 +254,20 @@ fn policy(home: &Path) -> Option<(String, String)> {
     Some((text, guides))
 }
 
-/// The files of the project that the command names. Never one outside: it could be a secret.
-fn named(project: &Path, command: &str) -> Vec<(String, String)> {
+/// The files of the project and of its shared /tmp that the command names. Never another one: it could be a secret.
+fn named(project: &Path, shared: &Path, command: &str) -> Vec<(String, String)> {
     let Ok(top) = fs::canonicalize(project) else {
         return Vec::new();
     };
+    let shared = fs::canonicalize(shared).ok();
     let mut out = Vec::new();
     for word in words(command) {
         let Ok(path) = fs::canonicalize(top.join(word)) else {
             continue;
         };
-        if !path.starts_with(&top) || !path.is_file() || out.len() == MOST_FILES {
+        let is_own =
+            path.starts_with(&top) || shared.as_ref().is_some_and(|dir| path.starts_with(dir));
+        if !is_own || !path.is_file() || out.len() == MOST_FILES {
             continue;
         }
         let mut bytes = Vec::new();
@@ -350,6 +353,7 @@ fn model(
 pub fn judge(
     home: &Path,
     project: &str,
+    shared: &Path,
     history: &[String],
     kind: &str,
     what: &str,
@@ -362,7 +366,7 @@ pub fn judge(
         _ => ("", what),
     };
     let files = if kind == "run" {
-        named(dir, command)
+        named(dir, shared, command)
     } else {
         Vec::new()
     };
@@ -388,7 +392,7 @@ pub fn judge(
     );
     Some(match said {
         // The koppi can write to them while the model reads.
-        Ok(_) if kind == "run" && named(dir, command) != files => {
+        Ok(_) if kind == "run" && named(dir, shared, command) != files => {
             Verdict::Ask("its files changed while the judge read them".into())
         }
         Ok(value) => verdict(&value),
@@ -528,10 +532,23 @@ mod tests {
         fs::write(dir.join("key"), "secret").unwrap();
         fs::write(dir.join("shop/a.sh"), "ls").unwrap();
         std::os::unix::fs::symlink("../key", dir.join("shop/link")).unwrap();
-        let files = named(&dir.join("shop"), "./a.sh --x && cat ../key link 'none'");
+        let files = named(
+            &dir.join("shop"),
+            &dir.join("none"),
+            "./a.sh --x && cat ../key link 'none'",
+        );
         assert_eq!(files, [("./a.sh".to_owned(), "ls".to_owned())]);
+        let script = dir.join("shop/a.sh");
+        let command = script.to_string_lossy();
+        assert_eq!(named(&dir.join("shop"), &dir, &command).len(), 1);
+        fs::create_dir(dir.join("other")).unwrap();
+        assert!(named(&dir.join("other"), Path::new("/none"), &command).is_empty());
+        assert_eq!(
+            named(&dir.join("other"), &dir.join("shop"), &command).len(),
+            1
+        );
         // Without the file of the user there is no judge.
-        assert_eq!(judge(&dir, "/", &[], "net", "a.org", || true), None);
+        assert_eq!(judge(&dir, "/", &dir, &[], "net", "a.org", || true), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

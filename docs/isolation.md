@@ -17,6 +17,11 @@ The directory where it starts says what it sees. It is a container in each case:
 | a directory with settings such as `~/.config`, or one outside of the home | it does not start |
 
 Its host name is the machine and the path, such as `x-dev-shop`, and `KOPPI` is set in it (`KOPPI_BOX` is the older name).
+
+The `/tmp` of a koppi is its own, but one directory in it is also on the computer, at the same path: `/tmp/<host name>`, such as
+`/tmp/x-dev-shop`, and `KOPPI_TMP` names it. It is for what goes between the two without being in the project: a script that you
+run, a screenshot, an output. All koppis of the project share it, only your user can open it, and it stays when the koppi ends,
+until the computer cleans its `/tmp`. The agent can change what is in it at any time, as with the files of the project.
 The rest of this text is about a project. [The image](image.md) is the same for all.
 
 | In the koppi | |
@@ -139,7 +144,7 @@ vm/build.sh              # once, in the koppi: libkrun and its kernel -> ~/.loca
   start: it never becomes a container in silence.
 - It has no network card. One port of vsock leads to the socket of the koppi, and nothing else goes out.
 - The files are those of the container, over virtio-fs: what a koppi may only read stays so. Many small files are slower than in a
-  container. `/tmp` is in memory. A Unix socket of the host does not work through it.
+  container. `/tmp` is in memory, except `KOPPI_TMP`. A Unix socket of the host does not work through it.
 - It can use up to 16 processors and half of the memory of the host, and gives back the memory that it does not use.
 - Root in the machine has no more capabilities than in a container and cannot change `/proc/sys` or `/sys`, so that the log stays
   complete. Even without the log, the limits and logins are outside.

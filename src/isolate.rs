@@ -639,10 +639,13 @@ fn start(
         mounts.push(Mount::new(&machine.dir, MACHINE, false));
     }
 
+    let ids = ids(run)?;
+    let shared = shared_tmp(home, &project_text);
+    make_tmp(&shared, ids.uid)?;
+    mounts.push(Mount::new(&shared, &shared.to_string_lossy(), true));
     if reach != Reach::Home {
         make_places(home, &state, &mounts)?;
     }
-    let ids = ids(run)?;
     let mut podman_command = Command::new("podman");
     let mut env: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -716,6 +719,7 @@ fn start(
     }
     let short = project.file_name().unwrap_or_default().to_string_lossy();
     set("KOPPI", &short);
+    set("KOPPI_TMP", &shared.to_string_lossy());
 
     // The one that answers stays outside. This process becomes podman, so that signals, the
     // terminal and the exit code are those of the command.
@@ -1257,6 +1261,30 @@ fn drop_links(top: &Path, path: &Path) -> Result<()> {
 
 /// The places of the mounts in the home of the koppi. Podman would make them as its own root, and the user could not
 /// delete them.
+/// The one directory of /tmp that a koppi and the computer share, at the same path: `/tmp/x-dev-shop`.
+fn shared_tmp(home: &Path, project: &str) -> PathBuf {
+    let name = host_name(&machine_name(), &home.to_string_lossy(), project);
+    Path::new("/tmp").join(name)
+}
+
+/// Everybody can write to /tmp: another user could have made it first, or a link in its place.
+fn make_tmp(dir: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let failed = |err: std::io::Error| format!("{}: {err}", dir.display());
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        other => other.map_err(failed)?,
+    }
+    let is = fs::symlink_metadata(dir).map_err(failed)?;
+    if !is.is_dir() || is.uid() != uid || is.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is not a directory of yours alone: look at it and remove it",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 fn make_places(home: &Path, state: &Path, mounts: &[Mount]) -> Result<()> {
     // From older versions.
     if state.join("dev").is_symlink() {
@@ -2579,22 +2607,18 @@ fn judged(
     let history = judge::history(&logs);
     // Also tells whether the one that asked is still there.
     let goes_on = || stream.write_all(b".").is_ok();
-    judge::judge(&home, &all.project, &history, name, rest, goes_on)
+    let shared = shared_tmp(&home, &all.project);
+    judge::judge(&home, &all.project, &shared, &history, name, rest, goes_on)
 }
 
 /// Outside, to try it: what the judge would say of a question of this project.
 pub fn try_judge(text: &str) -> Result<()> {
     let project = std::env::current_dir().map_err(|err| err.to_string())?;
     let (name, rest) = question(text).ok_or("this is no question")?;
-    let said = judge::judge(
-        &home()?,
-        &project.to_string_lossy(),
-        &[],
-        name,
-        rest,
-        || true,
-    )
-    .ok_or("there is no judge: make ~/.config/koppi/judge.md")?;
+    let (home, project) = (home()?, project.to_string_lossy());
+    let shared = shared_tmp(&home, &project);
+    let said = judge::judge(&home, &project, &shared, &[], name, rest, || true)
+        .ok_or("there is no judge: make ~/.config/koppi/judge.md")?;
     let (said, why) = said.parts();
     println!("{said}: {why}");
     Ok(())
@@ -3540,6 +3564,23 @@ mod tests {
         assert!(say("run ls").contains("it does not say why"));
         assert_eq!(reason("why -- a -- b"), Some(("why", "a -- b")));
         assert!(reason("ls").is_none() && reason(" -- ls").is_none());
+    }
+
+    #[test]
+    fn the_shared_tmp_is_of_the_user_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let top = std::env::temp_dir().join(format!("koppi-tmp-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let uid = fs::metadata(&top).unwrap().uid();
+        let dir = top.join("shop");
+        make_tmp(&dir, uid).unwrap();
+        make_tmp(&dir, uid).unwrap();
+        assert!(make_tmp(&dir, uid + 1).is_err(), "of somebody else");
+        std::os::unix::fs::symlink(&dir, top.join("link")).unwrap();
+        assert!(make_tmp(&top.join("link"), uid).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(make_tmp(&dir, uid).is_err());
+        fs::remove_dir_all(top).unwrap();
     }
 
     #[test]
