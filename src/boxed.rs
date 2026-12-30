@@ -1446,12 +1446,19 @@ fn seed_agy(home: &Path, state: &Path, project: &str) -> Result<()> {
         fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap_or_default();
     let own: Value = serde_json::from_str(&own).unwrap_or_default();
     let mut new = json!({ "trustedWorkspaces": [project] });
-    for key in ["altScreenMode", "model"] {
+    for key in ["altScreenMode", "colorScheme", "model"] {
         if !own[key].is_null() {
             new[key] = own[key].clone();
         }
     }
-    replace(&to, &new.to_string())
+    replace(&to, &new.to_string())?;
+    // Else agy asks for a theme and shows its tour in each new project.
+    let seen = ".gemini/antigravity-cli/cache/onboarding.json";
+    if let Ok(text) = fs::read_to_string(home.join(seen)) {
+        private(&dir.join("cache"))?;
+        replace(&state.join(seen), &text)?;
+    }
+    Ok(())
 }
 
 /// Skills are often links into a project that the box does not see otherwise.
