@@ -461,6 +461,9 @@ pub fn run(words: &[&str]) -> Result<()> {
         make_config(own)?;
     }
     review(&home, &configs)?;
+    if reach == Reach::Project {
+        review_inner(&home, &project)?;
+    }
     if let Some(hint) = judge::hint(&home).filter(|_| std::io::stderr().is_terminal()) {
         eprintln!("{hint}");
     }
@@ -620,6 +623,7 @@ fn start(
         Reach::Project => {
             mounts.extend(guard_git(home, project)?);
             mounts.extend(guard_config(home, project)?);
+            mounts.extend(guard_inner(project)?);
             // The project is there already, and podman takes no place twice.
             let is_new = |mount: &Mount| Path::new(&mount.to) != project;
             mounts.extend(skills(home).into_iter().filter(is_new));
@@ -830,7 +834,8 @@ fn others(home: &Path, project: &Path, rights: &Rights) -> Result<Vec<Mount>> {
     }
     for (name, writes) in names {
         let (path, to) = (dev.join(name), format!("{}/{name}", dev.display()));
-        if path == project {
+        // What is in the project is there already, to write.
+        if path.starts_with(project) {
             continue;
         }
         // A link could lead to a place that the rights do not name.
@@ -1106,6 +1111,83 @@ fn guard(git: &Path) -> Result<Vec<Mount>> {
             fs::write(&file, "").map_err(|err| format!("{}: {err}", file.display()))?;
         }
         all.push(Mount::new(&file, &file.to_string_lossy(), false));
+    }
+    Ok(all)
+}
+
+/// How deep the projects of a directory such as `~/dev/company` can be.
+const DEEPEST: usize = 3;
+
+/// The projects in a directory that has only projects, such as `~/dev/company`: its own repository has no remote.
+/// Those behind a link are not there, and neither is a project in a project.
+fn inner(dir: &Path) -> Vec<PathBuf> {
+    let git = dir.join(".git");
+    let has_remote = |text: String| text.contains("[remote");
+    if git.is_file() || fs::read_to_string(git.join("config")).is_ok_and(has_remote) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    look_for_projects(dir, DEEPEST, &mut out);
+    out.sort_unstable();
+    out
+}
+
+fn look_for_projects(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let is_other = name.to_string_lossy().starts_with('.')
+            || ["node_modules", "target"].iter().any(|each| name == *each);
+        // Of the entry itself: a link is no directory here.
+        if is_other || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if fs::symlink_metadata(path.join(".git")).is_ok() {
+            out.push(path);
+        } else if depth > 1 {
+            look_for_projects(&path, depth - 1, out);
+        }
+    }
+}
+
+/// What [`guard_git`] does, for the projects in the directory. A koppi could have made them, so nothing here may
+/// be a link: a mount would lead to its target.
+fn guard_inner(project: &Path) -> Result<Vec<Mount>> {
+    let mut all: Vec<Mount> = Vec::new();
+    for dir in inner(project) {
+        let git = dir.join(".git");
+        let is_link = |path: &Path| path.is_symlink();
+        let is_strange = is_link(&git)
+            || ["hooks", "config", "config.worktree"]
+                .iter()
+                .any(|name| is_link(&git.join(name)));
+        if is_strange {
+            return Err(format!(
+                "{} has a link in the place of its settings: look at it first",
+                git.display()
+            ));
+        }
+        // Each directory on the way is a mount, as in `held`: else it could be renamed, with another one in its place.
+        let mut way: Vec<&Path> = dir
+            .ancestors()
+            .take_while(|each| *each != project)
+            .collect();
+        way.reverse();
+        for each in way {
+            let mount = Mount::new(each, &each.to_string_lossy(), true);
+            if !all.iter().any(|other| other.to == mount.to) {
+                all.push(mount);
+            }
+        }
+        if git.is_dir() {
+            all.extend(guard(&git)?);
+        } else {
+            all.push(Mount::new(&git, &git.to_string_lossy(), false));
+        }
+        let config = dir.join(CONFIG);
+        if !is_link(&config) && config.is_file() {
+            all.push(Mount::new(&config, &config.to_string_lossy(), false));
+        }
     }
     Ok(all)
 }
@@ -1736,6 +1818,84 @@ fn review(home: &Path, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Where the approved repositories of the projects in a directory are. It is no real file.
+fn inner_list(project: &Path) -> PathBuf {
+    project.join(".git/koppi-projects")
+}
+
+/// The projects in the directory: their `koppi.toml`, and the repositories that they push to. The koppi can make a
+/// project with any address, so an address counts only after the user saw it.
+fn review_inner(home: &Path, project: &Path) -> Result<()> {
+    let dirs = inner(project);
+    let mut files = Vec::new();
+    for file in dirs.iter().map(|dir| dir.join(CONFIG)) {
+        match seen(home, &file) {
+            Ok(_) => files.push(file),
+            Err(why) => eprintln!("koppi: {why}: it gives nothing"),
+        }
+    }
+    review(home, &files)?;
+
+    let mut now: Vec<String> = dirs.iter().filter_map(|dir| git::origin(dir)).collect();
+    now.sort_unstable();
+    now.dedup();
+    let list = inner_list(project);
+    let old = read_config(&approved(home, &list))?.unwrap_or_default();
+    let old: Vec<&str> = old.lines().collect();
+    let (mut fine, new): (Vec<String>, Vec<String>) = now
+        .into_iter()
+        .partition(|name| old.contains(&name.as_str()));
+    if !new.is_empty() {
+        if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+            eprintln!(
+                "koppi: the projects in this directory push to these repositories:\n  {}",
+                new.join("\n  ")
+            );
+            eprint!("Allow this in koppis of this directory? [y/N] ");
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|err| err.to_string())?;
+            if line.trim() == "y" {
+                fine.extend(new);
+            } else {
+                eprintln!("koppi: a push to them asks");
+            }
+        } else {
+            eprintln!(
+                "koppi: {} repositories of the projects wait for your yes: a push to them asks",
+                new.len()
+            );
+        }
+    }
+    if fine.len() != old.len() || fine.iter().any(|name| !old.contains(&name.as_str())) {
+        approve(home, &list, &(fine.join("\n") + "\n"))?;
+    }
+    Ok(())
+}
+
+/// What the projects in the directory add: the repositories that the user saw, and the rights of their files.
+/// Not their commands: these are for the directory of that project.
+fn inner_rights(home: &Path, project: &Path) -> Result<Rights> {
+    let mut all = Rights::default();
+    let list = read_config(&approved(home, &inner_list(project)))?.unwrap_or_default();
+    all.repo.extend(list.lines().filter_map(git::repository));
+    for dir in inner(project) {
+        // One that is wrong gives nothing. The start said so.
+        let Ok((now, _, false)) = seen(home, &dir.join(CONFIG)) else {
+            continue;
+        };
+        let Ok(mut own) = Rights::of(&now) else {
+            continue;
+        };
+        own.run.clear();
+        let tight = own.tight();
+        (own.internet, own.clipboard, own.vm) = (tight.internet, tight.clipboard, tight.vm);
+        all = all.and(&own);
+    }
+    Ok(all)
+}
+
 /// The lines that went and came, without comments and what could change the terminal.
 fn changes(old: &str, new: &str) -> String {
     let lines = |text: &str| -> Vec<String> {
@@ -1770,6 +1930,9 @@ fn rights_of(home: &Path, project: &str) -> Result<Rights> {
         } else {
             rights.and(&now)
         };
+    }
+    if reach_of(&home.to_string_lossy(), project) == Ok(Reach::Project) {
+        rights = rights.and(&inner_rights(home, Path::new(project))?);
     }
     for path in &mut rights.file {
         if let Some(rest) = path.strip_prefix("~/") {
@@ -4279,6 +4442,66 @@ mod tests {
             changes("a = 1\n", "# x\n\u{1b}b = 2\n"),
             "  - a = 1\n  + b = 2"
         );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_directory_of_projects_has_what_they_have() {
+        let home = std::env::temp_dir().join(format!("koppi-inner-{}", std::process::id()));
+        let company = home.join("dev/company");
+        let (shop, deep) = (company.join("shop"), company.join("more/deep"));
+        for dir in [&company, &shop, &deep, &shop.join("vendor/lib")] {
+            fs::create_dir_all(dir.join(".git")).unwrap();
+        }
+        std::os::unix::fs::symlink(&shop, company.join("link")).unwrap();
+        assert_eq!(inner(&company), [deep.clone(), shop.clone()]);
+
+        let text = company.to_string_lossy().into_owned();
+        let rights = || rights_of(&home, &text).unwrap();
+        let file = shop.join(CONFIG);
+        let config = "passwords = [\"shop\"]\ncommands = [\"./x\"]\nclipboard = true\nvm = true\n";
+        write_config(&file, config).unwrap();
+        assert_eq!(rights(), Rights::default(), "nobody saw it");
+        approve(&home, &file, config).unwrap();
+        assert!(rights().has("pass", "shop") && rights().vm == Some(true));
+        assert!(rights().run.is_empty() && rights().clipboard.is_none());
+
+        // An address counts when the user saw it, and not because it is in a repository.
+        fs::write(
+            shop.join(".git/config"),
+            "[remote \"origin\"]\nurl = https://github.com/me/shop\n",
+        )
+        .unwrap();
+        assert!(rights().repo.is_empty());
+        approve(&home, &inner_list(&company), "me/shop\n").unwrap();
+        assert_eq!(rights().repo, ["me/shop"]);
+        assert!(
+            rights_of(&home, &deep.to_string_lossy())
+                .unwrap()
+                .repo
+                .is_empty()
+        );
+
+        let mounts = guard_inner(&company).unwrap();
+        let writes = |path: PathBuf| {
+            let path = path.to_string_lossy();
+            mounts
+                .iter()
+                .find(|mount| mount.to == path)
+                .map(|mount| mount.writes)
+        };
+        assert_eq!(writes(company.join("more")), Some(true));
+        assert_eq!(writes(shop.clone()), Some(true));
+        assert_eq!(writes(shop.join(".git/hooks")), Some(false));
+        assert_eq!(writes(shop.join(".git/config")), Some(false));
+        assert_eq!(writes(file), Some(false));
+        fs::remove_dir(deep.join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink("/etc", deep.join(".git/hooks")).unwrap();
+        assert!(guard_inner(&company).is_err());
+
+        // A project with a remote is one project.
+        fs::write(company.join(".git/config"), "[remote \"origin\"]\n").unwrap();
+        assert!(inner(&company).is_empty());
         fs::remove_dir_all(home).unwrap();
     }
 

@@ -12,6 +12,7 @@ The directory where it starts says what it sees. It is a container in each case:
 | Started in | Sees |
 |---|---|
 | a project, such as `~/dev/shop` | the project, and what its `koppi.toml` names |
+| a directory of projects, such as `~/dev/company` | all projects in it, to read and write, see below |
 | `~/dev` | all projects, to read and write |
 | `~` | the whole home, to read and write |
 | a directory with settings such as `~/.config`, or one outside of the home | it does not start |
@@ -74,6 +75,19 @@ vm = true                                   # a virtual machine, see below
   `git add -f`. A `git pull` that changes it works only outside of the koppi.
 - `read`, `write` and `vm` work from the next start, all others at once. A mistake in the file is an error, and the koppi does
   not start.
+
+## A directory of projects
+
+A directory such as `~/dev/company`, whose own repository has no remote, can have projects in it, up to three levels down. A
+koppi that starts there works in all of them:
+
+- `git push` works to the GitHub repositories of the projects. The next `koppi` in a terminal shows the new ones and asks once,
+  because an agent can make a project with any address.
+- What the `koppi.toml` of each project gives counts too, after your yes to that file. `internet = false` and `vm = true` of one
+  close it for all, and `clipboard = true` and `commands` do not count: name a command from here, such as `shop/build.sh install`.
+- The settings and hooks of their repositories and their `koppi.toml` are only to read. Those of a project that the agent makes are
+  so from the next start.
+- "Always" writes to the `koppi.toml` of the directory, which is for all projects in it.
 
 ## All projects, or the whole home
 
