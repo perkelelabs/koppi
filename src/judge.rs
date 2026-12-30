@@ -707,6 +707,8 @@ mod tests {
     fn the_one_with_the_most_quota_comes_first() {
         let text = r#"[{"provider":"codex","left":80},{"provider":"claude","left":3}]"#;
         assert_eq!(order(text), ["codex", "claude", "agy"]);
+        let real = r#"[{"provider":"agy","account_id":"one","headroom":0.98},{"provider":"codex","account_id":"two","headroom":0.9}]"#;
+        assert_eq!(order(real), ["agy", "codex", "claude"]);
         for other in ["", "no hub", r#"{"claude":1,"agy":2}"#] {
             assert_eq!(order(other), NAMES);
         }
