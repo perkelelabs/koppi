@@ -456,7 +456,7 @@ pub fn run(words: &[&str]) -> Result<()> {
         other => other?,
     };
     let configs = configs(&home, &project_text);
-    // The file of ~/dev is for all projects: only the user makes it.
+    // Those of ~/dev and the home come with their first right.
     if let Some(own) = configs.last().filter(|_| reach == Reach::Project) {
         make_config(own)?;
     }
@@ -1615,8 +1615,15 @@ pub fn ports(model: &str) -> Result<()> {
 }
 
 /// The files that count for a project: the one of the computer first, then that of ~/dev, its own last.
+///
+/// A koppi of the home or of `~/dev` has a last file of its own: a right for it must not be one for all projects.
 fn configs(home: &Path, project: &str) -> Vec<PathBuf> {
-    let mut all = vec![home.join(OWN_CONFIG)];
+    let all = home.join(OWN_CONFIG);
+    let alone = |name: &str| all.with_file_name(name);
+    let mut all = vec![all.clone()];
+    if Path::new(project) == home {
+        all.push(alone("home.toml"));
+    }
     let Some(inside) = below_dev(home, project) else {
         return all;
     };
@@ -1625,6 +1632,9 @@ fn configs(home: &Path, project: &str) -> Vec<PathBuf> {
     for part in Path::new(&inside).components() {
         dir.push(part);
         all.push(dir.join(CONFIG));
+    }
+    if inside.is_empty() {
+        all.push(alone("dev.toml"));
     }
     all
 }
@@ -2043,11 +2053,10 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
 /// Text of the koppi for the clipboard. The first yes says that the text may come.
 fn copy(stream: &mut UnixStream, all: &Outside, size: &str) -> Result<usize> {
     if all.rights()?.clipboard != Some(true) {
-        return Err(format!(
-            "the clipboard is closed. The user can open it with clipboard = true in {CONFIG} of the \
-             project, or in ~/.config/koppi/{CONFIG} for all projects, and a yes to that change in the \
-             next koppi. What counts now: koppi rights"
-        ));
+        return Err(
+            "the clipboard is closed. To ask the user: koppi ask clipboard -- <why>. What counts now: koppi rights"
+                .into(),
+        );
     }
     let size = clipboard::size(size)?;
     stream.write_all(b"y").map_err(|err| err.to_string())?;
@@ -2075,11 +2084,11 @@ fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
         tools::Needs::Nothing => {}
         tools::Needs::Right(key, value) => {
             if !all.rights()?.has(key, value) {
-                wait_for_yes(stream, all, key, value)?;
+                wait_for_yes(stream, all, key, value, &Plea::default())?;
                 all.give(key, value, false)?;
             }
         }
-        tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text)?,
+        tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text, &Plea::default())?,
     }
     if request.program == "web3" && !has_word("web3", b"WEB3_MOUNT") {
         return Err(
@@ -2373,10 +2382,16 @@ fn own_questions(all: &Outside) -> Vec<Value> {
         let (Some(what), Some(_), Some(own)) = (lines.next(), lines.next(), lines.next()) else {
             continue;
         };
+        let mut more = lines.skip(1);
+        let why = more.next().unwrap_or_default();
+        let wish = more.next().unwrap_or_default();
         if own == all.container
             && let Some((kind, what)) = question(what)
         {
-            out.push(json!({ "number": number, "kind": kind, "what": what }));
+            out.push(json!({
+                "number": number, "kind": kind, "what": what, "why": why, "wish": wish,
+                "means": meaning(kind, what),
+            }));
         }
     }
     out
@@ -2529,28 +2544,106 @@ fn read_line(stream: &mut UnixStream) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| "this is not text".into())
 }
 
+/// What the agent says besides the question itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Plea<'a> {
+    /// In its own words. A command has it in the question.
+    why: &'a str,
+    /// It proposes to allow this for good.
+    is_lasting: bool,
+}
+
+/// `[--always] <name> <which> [-- <why>]`: the name, which one, and the rest.
+fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
+    let short = text.trim().strip_prefix("--always ");
+    let (name, rest) = question(short.unwrap_or(text))?;
+    let name = match name {
+        "read" => "see",
+        "write" => "change",
+        other => other,
+    };
+    let (rest, why) = match name {
+        "run" => (rest, ""),
+        _ => match rest.strip_prefix("-- ") {
+            Some(why) => ("", why),
+            None => rest.split_once(" -- ").unwrap_or((rest, "")),
+        },
+    };
+    let is_lasting = short.is_some() || name == "see" || name == "change";
+    Some((
+        name,
+        rest.trim(),
+        Plea {
+            why: why.trim(),
+            is_lasting,
+        },
+    ))
+}
+
 fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>> {
-    let (name, rest) = question(text).ok_or("this is no question")?;
+    let (name, rest, plea) = plea(text).ok_or("this is no question")?;
+    let plea = &plea;
     let home = home()?;
+    // What is only for this koppi does not answer the wish for more.
+    let rights = if plea.is_lasting {
+        rights_of(&home, &all.project)?
+    } else {
+        all.rights()?
+    };
+    if plea.is_lasting && !["see", "change"].contains(&name) {
+        let what = if name == "run" {
+            reason(rest).map_or(rest, |(_, command)| command)
+        } else {
+            rest
+        };
+        rights::add("", name, what).map_err(|why| {
+            format!(
+                "this cannot be allowed for good: {why}. A command can be a script of the project"
+            )
+        })?;
+    }
+    if name == "see" || name == "change" {
+        let top = home.join("dev");
+        let project = rest.strip_prefix("~/dev/").unwrap_or(rest);
+        let project = Path::new(project)
+            .strip_prefix(&top)
+            .map_or(project.into(), |path| path.to_string_lossy());
+        let project = project.trim_end_matches('/');
+        check_right(name, project)?;
+        rights::add("", name, project)?;
+        let has = |list: &[String]| list.iter().any(|each| each == project);
+        if !has(&rights.change) && !(name == "see" && has(&rights.see)) {
+            wait_for_yes(stream, all, name, project, plea)?;
+        }
+        return Ok(
+            format!("~/dev/{project} is there from the next start of the koppi\n").into_bytes(),
+        );
+    }
+    if name == "clipboard" {
+        if rights.clipboard != Some(true) {
+            wait_for_yes(stream, all, name, rest, plea)?;
+            let mut extra = all.extra.lock().map_err(|_| "the rights are broken")?;
+            extra.clipboard = Some(true);
+        }
+        return Ok(b"the clipboard is open for wl-copy\n".to_vec());
+    }
     if name == "net" {
         // A yes opens the place for this koppi, or for the directory.
         if !is_rule(rest) {
             return Err("this is no address".into());
         }
-        let rights = all.rights()?;
         let is_open = net::target(rest).is_some_and(|(host, port)| rights.reaches(&host, port));
         if !is_open && !rights.net.iter().any(|rule| rule == rest) {
-            wait_for_yes(stream, all, name, rest)?;
+            wait_for_yes(stream, all, name, rest, plea)?;
             // With `always` it is in the file now.
             all.give("net", rest, false)?;
         }
         return Ok(format!("{rest} is open\n").into_bytes());
     }
-    let rights = all.rights()?;
     if name == "repo" {
         let repository = git::repository(rest).ok_or("this is no repository: owner/name")?;
         if !repositories(&home, &all.project, &rights).contains(&repository) {
-            wait_for_yes(stream, all, name, &repository)?;
+            wait_for_yes(stream, all, name, &repository, plea)?;
             all.give("repo", &repository, false)?;
         }
         return Ok(format!("{repository} is open\n").into_bytes());
@@ -2558,7 +2651,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     if name == "file" {
         check_path(rest)?;
         if !rights.has(name, rest) {
-            wait_for_yes(stream, all, name, rest)?;
+            wait_for_yes(stream, all, name, rest, plea)?;
         }
         return read_file(rest);
     }
@@ -2567,7 +2660,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
             reason(rest).ok_or("say why, for the user: koppi ask run <why> -- '<command>'")?;
         // The reason is of the agent and can change: only the command counts.
         if !rights.has(name, command) {
-            wait_for_yes(stream, all, name, rest)?;
+            wait_for_yes(stream, all, name, rest, plea)?;
         }
         all.log.event("outside", json!({ "command": command }));
         return run_outside(Path::new(&all.project), command);
@@ -2579,7 +2672,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
         (rest, give(name, rest)?)
     };
     if !rights.has(name, rest) {
-        wait_for_yes(stream, all, name, rest)?;
+        wait_for_yes(stream, all, name, rest, plea)?;
     }
     let out = Command::new(&command[0])
         .args(&command[1..])
@@ -2645,41 +2738,69 @@ pub fn notes(done: Option<&str>) -> Result<()> {
 
 /// Until the user said yes. The question stays when the one that asked is gone, such as after a `timeout`:
 /// the next one that asks for the same gets the answer.
-fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) -> Result<()> {
+///
+/// When the judge says yes to one that the agent wants for good, it goes on at once. The question stays as an offer:
+/// the user can allow it for good, or not look at it.
+fn wait_for_yes(
+    stream: &mut UnixStream,
+    all: &Outside,
+    name: &str,
+    rest: &str,
+    plea: &Plea,
+) -> Result<()> {
     // A mail or a change of the calendar is done by the one that asks: without it there is nothing to allow.
     let is_kept = name != "do";
     let text = format!("{name} {rest}");
-    let waits = all
+    let before = all
         .asked
         .lock()
         .map_err(|_| "the questions are broken")?
         .get(&text)
-        .is_some_and(|asked| !asked.is_old());
+        .filter(|asked| !asked.is_old())
+        .cloned();
+    let waits = before.as_ref().is_some_and(|asked| !asked.is_offer);
     let mut note = String::new();
-    if !waits && let Some((verdict, by)) = judged(stream, all, name, rest) {
+    let full = if plea.why.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{rest} -- {}", plea.why)
+    };
+    if !waits && let Some((verdict, by)) = judged(stream, all, name, &full) {
         let (said, why) = verdict.parts();
         all.log.event(
             "judge",
             json!({ "what": text, "verdict": said, "why": why, "by": by }),
         );
         match verdict {
-            judge::Verdict::Allow(_) => return Ok(()),
+            judge::Verdict::Allow(why) => {
+                if plea.is_lasting && before.is_none() {
+                    let asked = Asked::new(all, &text, &format!("allowed it: {why}"), plea, true)?;
+                    let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
+                    questions.insert(text, Arc::new(asked));
+                }
+                return Ok(());
+            }
             judge::Verdict::Deny(why) => return Err(format!("the judge of koppi said no: {why}")),
             judge::Verdict::Ask(why) => note = why,
         }
     }
     let asked = if is_kept {
         let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
-        match questions.get(&text).filter(|asked| !asked.is_old()) {
+        let old = questions.get(&text).filter(|asked| !asked.is_old());
+        match old.filter(|asked| !asked.is_offer) {
             Some(asked) => asked.clone(),
             None => {
-                let asked = Arc::new(Asked::new(all, &text, &note)?);
+                // The judge does not say yes any more: the offer becomes a question.
+                if let Some(offer) = old {
+                    offer.forget();
+                }
+                let asked = Arc::new(Asked::new(all, &text, &note, plea, false)?);
                 questions.insert(text.clone(), asked.clone());
                 asked
             }
         }
     } else {
-        Arc::new(Asked::new(all, &text, &note)?)
+        Arc::new(Asked::new(all, &text, &note, plea, false)?)
     };
     let mut said = asked.said();
     if said.is_none() {
@@ -2711,7 +2832,7 @@ fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) 
     match said {
         // A right is for the whole koppi, a secret for one command.
         Some(true)
-            if !["net", "repo", "mail", "web"].contains(&name)
+            if !["net", "repo", "mail", "web", "see", "change", "clipboard"].contains(&name)
                 && asked.used.swap(true, Ordering::Relaxed) =>
         {
             Err("another command got the answer: ask again".into())
@@ -2722,6 +2843,9 @@ fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) 
     }
 }
 
+/// The last line of a question for which nobody waits.
+const OFFER: &str = "offer";
+
 /// A question to the user. Its files are the question and the answer.
 struct Asked {
     number: u32,
@@ -2731,17 +2855,26 @@ struct Asked {
     answer: Mutex<Option<bool>>,
     /// Whether somebody has the yes.
     used: AtomicBool,
+    /// Nobody waits: the judge said yes, and the user can say it for good.
+    is_offer: bool,
 }
 
 impl Asked {
-    fn new(all: &Outside, text: &str, note: &str) -> Result<Self> {
-        let text = format!("{text}\n{}\n{}\n{note}\n", all.project, all.container);
+    fn new(all: &Outside, text: &str, note: &str, plea: &Plea, is_offer: bool) -> Result<Self> {
+        let wish = match (is_offer, plea.is_lasting) {
+            (true, _) => OFFER,
+            (_, true) => "always",
+            _ => "",
+        };
+        let (project, container, why) = (&all.project, &all.container, plea.why);
+        let text = format!("{text}\n{project}\n{container}\n{note}\n{why}\n{wish}\n");
         Ok(Self {
             number: new_question(&all.dir, &text)?,
             dir: all.dir.clone(),
             start: Instant::now(),
             answer: Mutex::default(),
             used: AtomicBool::new(false),
+            is_offer,
         })
     }
 
@@ -2870,39 +3003,114 @@ fn waiting(dir: &Path) -> Vec<(u32, String)> {
 
 /// Outside: shows the questions that wait.
 pub fn asks() -> Result<()> {
+    let home = home()?;
     for (number, text) in waiting(&questions()?) {
-        println!("{number}  {}", explain(&text));
+        println!("{number}  {}\n", explain(&home, &text).trim_start());
     }
     Ok(())
 }
 
-/// What a yes to this question does, in words.
-fn explain(text: &str) -> String {
-    let mut lines = text.lines();
-    let (name, rest) = lines.next().and_then(question).unwrap_or(("?", ""));
-    let project = Path::new(lines.next().unwrap_or_default());
-    let project = project.file_name().unwrap_or_default().to_string_lossy();
+/// The directory of a koppi, as the user knows it.
+fn place(home: &Path, project: &str) -> String {
+    match Path::new(project).strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => "your whole home".into(),
+        Ok(inside) if inside == Path::new("dev") => "~/dev, all projects".into(),
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => project.to_owned(),
+    }
+}
+
+/// What the koppi gets with a yes, and what can go wrong. For somebody who does not know koppi.
+fn meaning(name: &str, rest: &str) -> String {
+    match name {
+        "net" => "Programs in the koppi can connect to this address, and send data there.".into(),
+        "repo" => "Its git can fetch and push there with your GitHub login, which it never sees. A push can\n\
+                   change or delete branches and start what runs on a push. Nothing else of GitHub is open."
+            .into(),
+        "token" => "The login goes into the koppi. Until it expires, the agent can do all that it allows.".into(),
+        "pass" => "The password goes into the koppi. The agent sees it and can use it anywhere.".into(),
+        "file" => "The text of the file goes into the koppi. The agent sees it.".into(),
+        "mail" => "It can search and read all mail and the calendar of this account, also codes for logins.\n\
+                   Each mail that it wants to send asks you again."
+            .into(),
+        "web" if rest == "none" => "It gets a browser without any of your logins.".into(),
+        "web" => "It gets a browser with the logins of this profile, and can do on those sites what you can.".into(),
+        "run" => "This runs outside of the koppi with all your rights, also the files of the project that it\n\
+                  uses, which the agent can write."
+            .into(),
+        "see" => "It can read all files of this project, from its next start.".into(),
+        "change" => "It can read and change all files of this project, and push to its repository, from its\n\
+                     next start."
+            .into(),
+        "clipboard" => "It can replace what is in your clipboard with text. It cannot read text from there.".into(),
+        "do" => "It happens once, with your account.".into(),
+        _ => String::new(),
+    }
+}
+
+/// Who asks, for what, why, and what a yes does.
+fn explain(home: &Path, text: &str) -> String {
+    let line = |number: usize| text.lines().nth(number).unwrap_or_default();
+    let (name, rest) = question(line(0)).unwrap_or(("?", ""));
+    let (mut why, mut command) = (line(4), "");
     let what = match name {
         "net" => format!("reach {rest}"),
-        "repo" => format!("read and change the repository {rest}"),
+        "repo" => format!("read and change the GitHub repository {rest}"),
         "token" => format!("get the login {rest}"),
         "file" => format!("read the file {rest}"),
         "pass" => format!("get the password {rest}"),
         "mail" => format!("read the mail of {rest}"),
         "web" => format!("use the browser profile {rest}"),
+        "see" => format!("read the project ~/dev/{rest}"),
+        "change" => format!("read and change the project ~/dev/{rest}"),
+        "clipboard" => "put text into your clipboard".into(),
         "run" => {
-            let (why, command) = reason(rest).unwrap_or(("it does not say why", rest));
-            format!(
-                "run a command on this computer\n\n  Why   {why}\n\n{}\n",
-                steps(command)
-            )
+            (why, command) = reason(rest).unwrap_or(("", rest));
+            "run a command on this computer".into()
         }
         "do" => rest.to_owned(),
         _ => format!("{name} {rest}"),
     };
-    let note = text.lines().nth(3).filter(|note| !note.is_empty());
-    let note = note.map_or(String::new(), |note| format!("\n\n  Judge {note}"));
-    format!("{project} wants to {}{note}", what.trim())
+    let is_offer = line(5) == OFFER;
+    let mut out = format!(
+        "  The agent in {} {} {}\n",
+        place(home, line(1)),
+        if is_offer {
+            "may now, this time,"
+        } else {
+            "wants to"
+        },
+        what.trim()
+    );
+    let mut add = |title: &str, text: &str| {
+        if !text.is_empty() {
+            out += &format!("\n  {title:<6} {}\n", text.replace('\n', "\n         "));
+        }
+    };
+    add(
+        "Why",
+        match why {
+            "" if name == "do" => "",
+            "" => "it does not say why",
+            why => why,
+        },
+    );
+    if !command.is_empty() {
+        add("Runs", &steps(command));
+    }
+    add("Means", &meaning(name, rest));
+    add("Judge", line(3));
+    add(
+        "Asks",
+        match line(5) {
+            "always" => "to have this for good",
+            OFFER => {
+                "to have this for good. Nobody waits: the judge says yes or no each time until then"
+            }
+            _ => "",
+        },
+    );
+    out.trim_end().to_owned()
 }
 
 /// `why -- command`
@@ -2914,7 +3122,7 @@ fn reason(text: &str) -> Option<(&str, &str)> {
 
 /// Each command of a line on its own line, to read. A `;` in quotes ends nothing.
 fn steps(line: &str) -> String {
-    let mut out = String::from("  Runs  ");
+    let mut out = String::new();
     let (mut quote, mut is_escaped) = (None, false);
     let mut letters = line.chars().peekable();
     while let Some(c) = letters.next() {
@@ -2924,51 +3132,73 @@ fn steps(line: &str) -> String {
             (None | Some('"'), '\\') => is_escaped = true,
             (Some(open), _) if open == c => quote = None,
             (None, '"' | '\'') => quote = Some(c),
-            (None, ';') if letters.next_if_eq(&' ').is_some() => out.push_str("\n        "),
+            (None, ';') if letters.next_if_eq(&' ').is_some() => out.push('\n'),
             _ => {}
         }
     }
     out
 }
 
-/// What "always" would allow, when the file can have it.
-fn lasting(text: &str) -> Option<String> {
-    let (name, rest) = text.lines().next().and_then(question)?;
+/// What "always" would allow, when a file can have it.
+fn lasting(home: &Path, text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    let (name, rest) = lines.next().and_then(question)?;
+    let project = lines.next().unwrap_or_default();
     let what = match name {
         "do" => return None,
         "run" => reason(rest)?.1,
         _ => rest,
     };
     rights::add("", name, what).ok()?;
-    Some(match name {
+    if configs(home, project).len() < 2 {
+        return None;
+    }
+    let mut out = format!(
+        "in each koppi of {}, without a question",
+        place(home, project)
+    );
+    if name == "run" {
         // The koppi can change the files of the project that a command uses.
-        "run" => format!(
-            "never ask again for: {what}\n         (also when the files that it uses change)"
-        ),
-        _ => format!("never ask again for {what}"),
-    })
+        out += ",\n         also when the files that it uses change";
+    }
+    Some(out)
 }
 
 /// The keys, each on its own line.
-fn choices(always: Option<&str>) -> String {
-    let mut out = String::from("  y      yes, this time\n");
+fn choices(text: &str, always: Option<&str>) -> String {
+    let (name, _) = text.lines().next().and_then(question).unwrap_or(("?", ""));
+    let mut out = String::new();
+    if can_once(text) {
+        let until = match name {
+            "net" | "repo" | "mail" | "web" | "clipboard" => "until this koppi ends",
+            _ => "this one time",
+        };
+        out += &format!("  y      yes, {until}\n");
+    }
     if let Some(what) = always {
         out += &format!("  a      always, {what}\n");
     }
     out + "  n      no\n  Enter  later\n"
 }
 
+/// Another project comes with the next start, and an offer has its yes for now.
+fn can_once(text: &str) -> bool {
+    let (name, _) = text.lines().next().and_then(question).unwrap_or(("?", ""));
+    name != "see" && name != "change" && text.lines().nth(5) != Some(OFFER)
+}
+
 /// Outside: shows each question that waits, and takes the answer.
 pub fn answer_all() -> Result<()> {
-    let dir = questions()?;
+    let (home, dir) = (home()?, questions()?);
     let all = waiting(&dir);
     if all.is_empty() {
         println!("no question waits");
     }
     for (number, text) in all {
-        println!("\n{}\n", explain(&text));
-        let always = lasting(&text);
-        println!("{}", choices(always.as_deref()));
+        println!("\n{}\n", explain(&home, &text));
+        let always = lasting(&home, &text);
+        println!("{}", choices(&text, always.as_deref()));
+        let is_once = can_once(&text);
         print!("  Your answer: ");
         std::io::stdout().flush().map_err(|err| err.to_string())?;
         let mut line = String::new();
@@ -2979,7 +3209,7 @@ pub fn answer_all() -> Result<()> {
         let is_same = waiting(&dir).contains(&(number, text));
         match line.trim() {
             "y" | "n" | "a" if !is_same => println!("this question does not wait any more"),
-            "y" => say(&number.to_string(), true, false)?,
+            "y" if is_once => say(&number.to_string(), true, false)?,
             // The question stays when the file cannot be written.
             "a" if always.is_some() => {
                 if let Err(why) = say(&number.to_string(), true, true) {
@@ -3022,7 +3252,12 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
             "run" => format!("{why}. A long command can be a script of the project"),
             _ => why,
         })?;
-        println!("  Written to {project}/{CONFIG}");
+        let files = configs(&home, project);
+        if let Some(file) = files.last() {
+            println!("  Written to {}", file.display());
+        }
+    } else if yes && !can_once(&text) {
+        return Err("this is only for good: koppi allow <number> --always".into());
     }
     let path = dir.join(format!("{number}.{}", if yes { "yes" } else { "no" }));
     fs::write(&path, "").map_err(|err| err.to_string())?;
@@ -3156,15 +3391,11 @@ pub fn stop(name: &str) -> Result<()> {
 
 /// The user gives a right for good: it goes to the file of the project, and needs no other yes.
 fn add_right(home: &Path, project: &str, key: &str, value: &str) -> Result<()> {
-    if reach_of(&home.to_string_lossy(), project) == Ok(Reach::Projects) {
-        return Err(format!(
-            "~/dev/{CONFIG} is for all projects: write it there yourself, or allow this without --always"
-        ));
-    }
-    // Without a project, the last file is the one of the computer.
-    below_dev(home, project).ok_or("only a project in ~/dev can have rights")?;
+    reach_of(&home.to_string_lossy(), project)?;
     let files = configs(home, project);
-    let file = files.last().ok_or("there is no file for this")?;
+    // The last one is for this directory. A project outside of ~/dev has none.
+    let file = files.last().filter(|_| files.len() > 1);
+    let file = file.ok_or("only a project in ~/dev can have rights for good")?;
     let (now, _, is_new) = seen(home, file)?;
     if is_new {
         return Err(format!(
@@ -3178,6 +3409,9 @@ fn add_right(home: &Path, project: &str, key: &str, value: &str) -> Result<()> {
         .filter(|_| key == "file");
     let value = short.map_or(value.to_owned(), |path| format!("~/{}", path.display()));
     let text = rights::add(&now, key, &value)?;
+    if let Some(dir) = file.parent() {
+        private(dir)?;
+    }
     write_config(file, &text)?;
     approve(home, file, &text)
 }
@@ -3453,15 +3687,19 @@ mod tests {
     }
 
     #[test]
-    fn a_yes_in_all_projects_is_not_for_good() {
+    fn a_yes_in_all_projects_is_not_for_each_project() {
         let home = std::env::temp_dir().join(format!("koppi-all-{}", std::process::id()));
         fs::create_dir_all(home.join("dev")).unwrap();
         for project in ["dev", ""] {
             let project = home.join(project);
             let project = project.to_string_lossy();
             let project = project.trim_end_matches('/');
-            assert!(add_right(&home, project, "pass", "a").is_err(), "{project}");
+            add_right(&home, project, "pass", "a").unwrap();
+            assert!(rights_of(&home, project).unwrap().has("pass", "a"));
         }
+        let shop = home.join("dev/shop");
+        let shop = rights_of(&home, &shop.to_string_lossy()).unwrap();
+        assert!(!shop.has("pass", "a"));
         assert!(!home.join("dev").join(CONFIG).exists());
         fs::remove_dir_all(home).unwrap();
     }
@@ -3556,10 +3794,19 @@ mod tests {
         assert_eq!(rights().clipboard, None);
         approve(&home, &files[0], "clipboard = true\n").unwrap();
         assert_eq!(rights().clipboard, Some(true));
-        // So it does for a koppi of the home, which cannot write a right there.
+        // So it does for a koppi of the home. A right for good there is for no project.
         let top = home.to_string_lossy();
         assert_eq!(rights_of(&home, &top).unwrap().clipboard, Some(true));
-        assert!(add_right(&home, &top, "pass", "a").is_err());
+        for (dir, file) in [
+            (top.to_string(), "home.toml"),
+            (format!("{top}/dev"), "dev.toml"),
+        ] {
+            add_right(&home, &dir, "repo", "me/one").unwrap();
+            assert_eq!(rights_of(&home, &dir).unwrap().repo, ["me/one"]);
+            assert!(home.join(".config/koppi").join(file).exists());
+            assert!(rights().repo.is_empty());
+        }
+        assert!(add_right(&home, &format!("{top}/other"), "pass", "a").is_err());
         write_config(own, "internet = true\n").unwrap();
         assert_eq!(rights().internet, Some(false));
         approve(&home, own, "internet = true\n").unwrap();
@@ -3576,13 +3823,37 @@ mod tests {
 
     #[test]
     fn a_question_says_what_a_yes_does() {
-        let say = |what: &str| explain(&format!("{what}\n/home/me/dev/shop\nbox\n"));
-        assert_eq!(say("net a.org"), "shop wants to reach a.org");
+        let home = Path::new("/home/me");
+        let say = |what: &str, dir: &str, more: &str| {
+            explain(home, &format!("{what}\n{dir}\nbox\n{more}\n"))
+        };
+        let shop = "/home/me/dev/shop";
         assert_eq!(
-            say("run look around -- ls -l; echo 'a; b'"),
-            "shop wants to run a command on this computer\n\n  Why   look around\n\n  Runs  ls -l;\n        echo 'a; b'"
+            say(
+                "run look around -- ls -l; echo 'a; b'",
+                shop,
+                "it is unclear"
+            ),
+            "  The agent in ~/dev/shop wants to run a command on this computer\n\n  \
+             Why    look around\n\n  \
+             Runs   ls -l;\n         echo 'a; b'\n\n  \
+             Means  This runs outside of the koppi with all your rights, also the files of the project that it\n         \
+             uses, which the agent can write.\n\n  \
+             Judge  it is unclear"
         );
-        assert!(say("run ls").contains("it does not say why"));
+        let repo = say("repo me/one", "/home/me", "\nto fix the judge\nalways");
+        for part in [
+            "in your whole home wants",
+            "me/one",
+            "to fix the judge",
+            "delete branches",
+            "for good",
+        ] {
+            assert!(repo.contains(part), "{part}");
+        }
+        // An older koppi says no reason.
+        assert!(say("net a.org", shop, "").contains("it does not say why"));
+        assert!(say("run ls", shop, "").contains("it does not say why"));
         assert_eq!(reason("why -- a -- b"), Some(("why", "a -- b")));
         assert!(reason("ls").is_none() && reason(" -- ls").is_none());
     }
@@ -3606,16 +3877,50 @@ mod tests {
 
     #[test]
     fn always_is_a_choice_only_where_it_works() {
-        let keys = |what: &str| choices(lasting(&format!("{what}\n/p\nbox\n")).as_deref());
-        assert!(
-            keys("run try it -- ./build.sh install")
-                .contains("never ask again for: ./build.sh install")
-        );
-        assert!(keys("net a.org").contains("a      always, never ask again for a.org"));
+        let home = Path::new("/home/me");
+        let keys = |what: &str, dir: &str, wish: &str| {
+            let text = format!("{what}\n{dir}\nbox\n\n\n{wish}\n");
+            choices(&text, lasting(home, &text).as_deref())
+        };
+        let shop = "/home/me/dev/shop";
+        let install = keys("run try it -- ./build.sh install", shop, "");
+        assert!(install.contains("a      always, in each koppi of ~/dev/shop"));
+        assert!(install.contains("yes, this one time") && install.contains("files that it uses"));
+        assert!(keys("net a.org", shop, "").contains("yes, until this koppi ends"));
+        assert!(keys("repo me/a", "/home/me", "").contains("each koppi of your whole home,"));
+        assert!(keys("clipboard", shop, "").contains("always"));
+        // Another project comes with the next start, and an offer has its yes already.
+        assert!(!keys("change web", shop, "always").contains("yes,"));
+        assert!(!keys("run try it -- ls", shop, OFFER).contains("yes,"));
         // A command that the file cannot have, one without a reason, and a mail.
         for once in ["run try it -- echo \"a\"", "run ls", "do send a mail"] {
-            assert!(!keys(once).contains("always"), "{once}");
+            assert!(!keys(once, shop, "").contains("always"), "{once}");
         }
+        assert!(!keys("net a.org", "/home/me/other", "").contains("always"));
+    }
+
+    #[test]
+    fn an_agent_can_say_why_and_ask_for_good() {
+        let of =
+            |text| plea(text).map(|(name, rest, plea)| (name, rest, plea.why, plea.is_lasting));
+        assert_eq!(of("repo me/a"), Some(("repo", "me/a", "", false)));
+        assert_eq!(
+            of("--always repo me/a -- to push the fix"),
+            Some(("repo", "me/a", "to push the fix", true))
+        );
+        assert_eq!(
+            of("--always run install it -- ./build.sh install"),
+            Some(("run", "install it -- ./build.sh install", "", true))
+        );
+        assert_eq!(
+            of("clipboard -- a link"),
+            Some(("clipboard", "", "a link", false))
+        );
+        assert_eq!(
+            of("write ~/dev/web"),
+            Some(("change", "~/dev/web", "", true))
+        );
+        assert_eq!(of("--always "), Some(("--always", "", "", false)));
     }
 
     #[test]
@@ -3652,7 +3957,7 @@ mod tests {
         let ask = |name: &str, is_gone: bool| {
             let (mut stream, other) = UnixStream::pair().unwrap();
             let other = (!is_gone).then_some(other);
-            let done = wait_for_yes(&mut stream, &all, name, "x");
+            let done = wait_for_yes(&mut stream, &all, name, "x", &Plea::default());
             drop(other);
             done
         };
@@ -3668,6 +3973,32 @@ mod tests {
         forget_questions(&all, |_| true);
         assert!(ask("do", true).is_err());
         assert!(waiting(&dir).is_empty(), "nothing is left to allow");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_offer_waits_for_nobody() {
+        let dir = std::env::temp_dir().join(format!("koppi-offer-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let all = outside(&dir);
+        let plea = Plea {
+            why: "again",
+            is_lasting: true,
+        };
+        let offer = Asked::new(&all, "pass x", "allowed it", &plea, true).unwrap();
+        all.asked
+            .lock()
+            .unwrap()
+            .insert("pass x".into(), Arc::new(offer));
+        assert_eq!(own_questions(&all)[0]["wish"], OFFER);
+        // Without a yes of the judge it becomes a question, and an answer to the offer does not count.
+        fs::write(dir.join("1.yes"), "").unwrap();
+        let (mut stream, other) = UnixStream::pair().unwrap();
+        drop(other);
+        assert!(wait_for_yes(&mut stream, &all, "pass", "x", &plea).is_err());
+        let waits = own_questions(&all);
+        assert_eq!((waits.len(), &waits[0]["wish"]), (1, &json!("always")));
+        assert_eq!(waits[0]["why"], "again");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -85,7 +85,8 @@ can read and change all files there**, in the home also your keys and logins. Ko
   renamed.
 - `~/.local/bin` leads to the programs of the image. Those of the computer are neither seen nor changed.
 - A socket in the home that a program outside listens on when the koppi starts is closed. One that comes later is not.
-- "Always" does not work there: a line in `~/dev/koppi.toml` is for all projects, so only you write it.
+- "Always" there writes to `~/.config/koppi/dev.toml` or `home.toml`, which count only for a koppi of `~/dev` or the home. A line
+  in `~/dev/koppi.toml` is for all projects, so only you write it.
 - It has no repository of its own, so `git push` asks: `koppi ask repo <owner>/<name>`.
 - What it changes can run outside later, with all rights: `.zshrc`, a systemd unit, a git hook, a script. This cannot be closed
   while the home is there to write.
@@ -166,7 +167,16 @@ koppi ask net example.org
 koppi ask repo me/other
 koppi ask file /home/me/.config/shop/key
 koppi ask run install the new version -- './sign.sh && xdg-open out.xpi'
+koppi ask repo me/other -- to push the fix of the parser
+koppi ask --always run install after each change -- './build.sh install'
+koppi ask write ~/dev/shop-docs -- the docs change with the code
 ```
+
+- The words after the last ` -- ` say why (for `run` they come before the command). They are those of the agent, and the question
+  shows them, who asks, what a yes gives, and what can go wrong with it.
+- `--always` proposes to allow it for good. You say so with one key, and nobody edits a file. It is for all that `koppi.toml` has as a
+  list, and `clipboard`. `read` and `write` name another project, and are always for good: it is there from the next start.
+- When the judge allows a proposed one, the agent goes on at once, and the question stays for you as an offer.
 
 - `run` runs one command on the computer, in the directory of the project, and gives back what it says. The words before `--` tell
   the user why: they are those of the agent, and only the command is what runs. It is for what a koppi cannot do,
@@ -208,7 +218,8 @@ words, and a line `@~/path` names the guide that your agents read.
 - It sees the question, your policy and guide, `.git/config`, the last questions of the project, and the files of the project that
   the command names. These go to the model. It runs outside.
 - The model is the one with the most quota by `tokenhub recommend`: Claude, Codex or Antigravity. When it fails, or has not
-  answered in 12 seconds, the next one gets the question too, and the first answer counts. Each has 40 seconds. Without `tokenhub` it is the first of `claude`, `codex` and `agy` that is there.
+  answered in 12 seconds, the next one gets the question too, and the first answer counts. Each has 40 seconds. Without
+  `tokenhub` it is the first of `claude`, `codex` and `agy` that is there.
 - None of them has a tool that reaches a file, a command or the internet: `claude` runs with an empty list of tools, `codex` without
   its features for them, and `agy` with an agent that has none. With a false model that tries to run a command, `codex` 0.180 and
   `agy` refused it. Try this again when a new version changes its tools.
@@ -233,7 +244,7 @@ one line of JSON and gives one back. `tyttyy` 1.7 carries the lines from another
 
 | `do` | Has | Answer |
 |---|---|---|
-| `state` | `known`, the `is` of the last answer; `wait`, up to 20000 ms for another one | `is`, `project`, `repo`, `questions` (`number`, `kind`, `what`), `rights` (`right`, `what`, `always`), `wrong` (a mistake in the file) |
+| `state` | `known`, the `is` of the last answer; `wait`, up to 20000 ms for another one | `is`, `project`, `repo`, `questions` (`number`, `kind`, `what`, `why`, `means`, and `wish`: `always`, `offer` or nothing), `rights` (`right`, `what`, `always`), `wrong` (a mistake in the file) |
 | `answer` | `number`, `yes`, `always` | `done` |
 | `give` | `right`, `what`, `always`. `see` and `change` only with `always` | `done` |
 | `kill` | | `done` |

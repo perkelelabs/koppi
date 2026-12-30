@@ -587,7 +587,9 @@ pub fn judge(
     let dir = Path::new(project);
     let (why, command) = match kind {
         "run" => what.split_once(" -- ").unwrap_or(("", what)),
-        _ => ("", what),
+        _ => what
+            .split_once(" -- ")
+            .map_or(("", what), |(what, why)| (why, what)),
     };
     let files = if kind == "run" {
         named(dir, shared, command)

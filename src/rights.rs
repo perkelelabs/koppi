@@ -259,6 +259,15 @@ fn inside(key: &str, value: &str) -> String {
 
 /// `text` with one more right. All other lines stay as the user wrote them.
 pub fn add(text: &str, key: &str, value: &str) -> Result<String, String> {
+    if key == "clipboard" {
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let line = "clipboard = true".to_owned();
+        match entries(text)?.into_iter().find(|entry| entry.key == key) {
+            Some(entry) => lines[entry.first] = line,
+            None => lines.push(line),
+        }
+        return Ok(lines.join("\n") + "\n");
+    }
     let (name, key) = LISTS
         .into_iter()
         .find(|(_, own)| *own == key)
@@ -455,6 +464,19 @@ internet = false
         let tight = far.and(&near.tight());
         assert_eq!((tight.internet, tight.vm), (Some(false), Some(true)));
         assert_eq!(tight.pass, ["a"]);
+    }
+
+    #[test]
+    fn a_question_can_open_the_clipboard_for_good() {
+        assert_eq!(
+            add("# a\n", "clipboard", "").unwrap(),
+            "# a\nclipboard = true\n"
+        );
+        let text = "clipboard = false\nvm = true\n";
+        assert_eq!(
+            add(text, "clipboard", "").unwrap(),
+            "clipboard = true\nvm = true\n"
+        );
     }
 
     #[test]
