@@ -620,8 +620,10 @@ fn start(
         Reach::Project => {
             mounts.extend(guard_git(home, project)?);
             mounts.extend(guard_config(home, project)?);
-            mounts.extend(skills(home));
-            mounts.extend(others(home, rights)?);
+            // The project is there already, and podman takes no place twice.
+            let is_new = |mount: &Mount| Path::new(&mount.to) != project;
+            mounts.extend(skills(home).into_iter().filter(is_new));
+            mounts.extend(others(home, project, rights)?);
         }
         // All of it is there. What the user said yes to is not in ~/dev.
         Reach::Projects => {
@@ -817,7 +819,7 @@ fn rules(home: &Path) -> Vec<Mount> {
 }
 
 /// The other projects that the rights name.
-fn others(home: &Path, rights: &Rights) -> Result<Vec<Mount>> {
+fn others(home: &Path, project: &Path, rights: &Rights) -> Result<Vec<Mount>> {
     let dev = home.join("dev");
     let mut mounts = Vec::new();
     let mut names: Vec<(&str, bool)> = Vec::new();
@@ -828,6 +830,9 @@ fn others(home: &Path, rights: &Rights) -> Result<Vec<Mount>> {
     }
     for (name, writes) in names {
         let (path, to) = (dev.join(name), format!("{}/{name}", dev.display()));
+        if path == project {
+            continue;
+        }
         // A link could lead to a place that the rights do not name.
         match fs::canonicalize(&path) {
             Ok(real) if real == path => mounts.push(Mount::new(&path, &to, writes)),
@@ -3247,6 +3252,21 @@ mod tests {
             codex_settings(own, "/home/me", "/home/me/dev/one"),
             "model = \"m\"\nmodel_reasoning_effort = \"high\"\n[projects.\"/home/me/dev/one\"]\ntrust_level = \"trusted\"\n"
         );
+    }
+
+    #[test]
+    fn the_project_is_not_mounted_twice() {
+        let home = std::env::temp_dir().join(format!("koppi-others-{}", std::process::id()));
+        fs::create_dir_all(home.join("dev/agents")).unwrap();
+        let home = fs::canonicalize(&home).unwrap();
+        let count = |project: &str| {
+            others(&home, &home.join(project), &Rights::default())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count("dev/agents"), 0);
+        assert_eq!(count("dev/one"), 1);
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
