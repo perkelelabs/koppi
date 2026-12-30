@@ -1,5 +1,5 @@
-//! `mailbox` and `web3` for a box. They run outside, where their logins are, and only the commands that are named
-//! here. Files go through a directory of their own, so no path of the box is used outside.
+//! `mailbox` and `web3` for a koppi. They run outside, where their logins are, and only the commands that are named
+//! here. Files go through a directory of their own, so no path of the koppi is used outside.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -33,13 +33,13 @@ pub struct Plan {
     pub writes: Option<usize>,
 }
 
-/// What a command of a box needs. Pure. `profile` is `WEB3_PROFILE` of the box.
+/// What a command of a koppi needs. Pure. `profile` is `WEB3_PROFILE` of the koppi.
 pub fn plan(program: &str, args: &[String], profile: &str) -> Result<Plan> {
     match program {
         "mailbox" => mailbox(args),
         "web3" => web3(args, profile),
         "agentleman" => agentleman(args),
-        _ => Err(format!("a box has no {program}")),
+        _ => Err(format!("a koppi has no {program}")),
     }
 }
 
@@ -75,7 +75,7 @@ fn words(args: &[String], first: usize, valued: &[&str], alone: &[&str]) -> Resu
         } else if alone.contains(&name) && value.is_none() {
             out.args.push(word.clone());
         } else {
-            return Err(format!("{name} is not possible in a box"));
+            return Err(format!("{name} is not possible in a koppi"));
         }
     }
     Ok(out)
@@ -165,7 +165,7 @@ fn mailbox(args: &[String]) -> Result<Plan> {
             &["--dry-run"],
         ),
         _ => {
-            return Err("a box has: mailbox accounts, search, read, attachment, fetch-code, drafts, calendar, send".into());
+            return Err("a koppi has: mailbox accounts, search, read, attachment, fetch-code, drafts, calendar, send".into());
         }
     };
     let words = words(args, skip, valued, alone)?;
@@ -236,7 +236,7 @@ fn agentleman(args: &[String]) -> Result<Plan> {
         ("hook", "start" | "stop" | "needs-input") => (2, &["--source"]),
         ("sync-title", _) => (1, &["--source", "--title", "--parent-pid", "--stamp-file"]),
         ("sync-restore", _) => (1, &["--source", "--id", "--parent-pid", "--stamp-file"]),
-        _ => return Err("a box has only the hooks of agentleman".into()),
+        _ => return Err("a koppi has only the hooks of agentleman".into()),
     };
     let words = words(args, first, valued, &[])?;
     let source = words.all("--source");
@@ -244,7 +244,7 @@ fn agentleman(args: &[String]) -> Result<Plan> {
         return Err("this is no hook".into());
     }
     let mut out = args[..first].to_vec();
-    // The processes and files of the box are not those of outside.
+    // The processes and files of the koppi are not those of outside.
     for (flag, at) in &words.flags {
         if !["--parent-pid", "--stamp-file"].contains(&flag.as_str()) {
             out.push(format!("{flag}={}", words.args[*at]));
@@ -279,7 +279,7 @@ fn web3(args: &[String], profile: &str) -> Result<Plan> {
     let closed = matches!((word(0), word(1)), ("do", "upload") | ("page", "tail"));
     if closed || !(FIRST.contains(&word(0)) || word(0) == "reset") {
         return Err(format!(
-            "web3 {} {} is not possible in a box",
+            "web3 {} {} is not possible in a koppi",
             word(0),
             word(1)
         ));
@@ -306,7 +306,7 @@ fn web3(args: &[String], profile: &str) -> Result<Plan> {
             writes = Some(out.len() + 1);
             out.extend(["--output".to_owned(), to.to_owned()]);
         } else if word.starts_with("--file") {
-            return Err(format!("{word} is not possible in a box"));
+            return Err(format!("{word} is not possible in a koppi"));
         } else {
             out.push(word.clone());
         }
@@ -386,7 +386,7 @@ fn receive(from: &mut impl BufRead) -> Result<(Value, Files)> {
     Ok((what, files))
 }
 
-/// Outside: takes the command of a box from `stream`.
+/// Outside: takes the command of a koppi from `stream`.
 pub struct Request {
     pub program: String,
     pub plan: Plan,
@@ -492,7 +492,7 @@ pub fn ask(stream: &mut (impl Read + Write), program: &str, args: &[String]) -> 
         &files,
     )?;
     let mut stream = BufReader::new(stream);
-    crate::boxed::wait(&mut stream)?;
+    crate::isolate::wait(&mut stream)?;
     let (what, files) = receive(&mut stream)?;
     // What the command calls `x` is `dir/x` here.
     let to = plan

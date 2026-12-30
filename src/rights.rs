@@ -1,4 +1,4 @@
-//! What the box of a project may have: the `koppi.toml` in its directory and in those above it. Pure logic.
+//! What the koppi of a project may have: the `koppi.toml` in its directory and in those above it. Pure logic.
 //!
 //! ```toml
 //! internet = true                          # false: only the hosts below
@@ -91,7 +91,7 @@ impl Rights {
         self
     }
 
-    /// Only what makes the box tighter. That counts before the user approved the file.
+    /// Only what makes the koppi tighter. That counts before the user approved the file.
     pub fn tight(&self) -> Self {
         Self {
             internet: self.internet.filter(|on| !on),
@@ -138,13 +138,13 @@ impl Rights {
         })
     }
 
-    /// Whether the box reaches `host`. The web is open, unless a file closes it.
+    /// Whether the koppi reaches `host`. The web is open, unless a file closes it.
     pub fn reaches(&self, host: &str, port: u16) -> bool {
         (self.internet != Some(false) && opens("*", host, port))
             || self.net.iter().any(|rule| opens(rule, host, port))
     }
 
-    /// Whether the box gets this without a question.
+    /// Whether the koppi gets this without a question.
     pub fn has(&self, name: &str, rest: &str) -> bool {
         let list = match name {
             "pass" => &self.pass,
@@ -175,7 +175,7 @@ impl Rights {
         })
     }
 
-    /// The account for `tokenhub lease github` in a box: the one that the rights name, not the one
+    /// The account for `tokenhub lease github` in a koppi: the one that the rights name, not the one
     /// that tokenhub would choose.
     pub fn account(&self, provider: &str) -> String {
         let is_free = self.token.iter().any(|each| each == provider);

@@ -2,11 +2,11 @@
 //! a computer (see README.md). This file runs the commands that `plan` makes.
 
 mod audit;
-mod boxed;
 mod clipboard;
 mod entry;
 mod git;
 mod http;
+mod isolate;
 mod net;
 mod plan;
 mod rights;
@@ -72,8 +72,7 @@ In a koppi:
                                  ask the user for one secret, or to run one command outside
 
 A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
-project or in a directory above it (docs/box.md). A koppi cannot change that file.
-Older names that still work: koppi box, koppi boxes.
+project or in a directory above it (docs/isolation.md). A koppi cannot change that file.
 
 Machines (these commands move to pata):
   koppi new <name> [<host>]      make a machine (host: an ssh target; default: this computer)
@@ -133,32 +132,32 @@ fn run(words: &[&str]) -> Result<()> {
             let host = host_of(name)?;
             quiet(&host, &args(&["podman", verb, &container(name)]))
         }
-        ["box", rest @ ..] => boxed::run(rest),
-        ["--" | "--vm" | "--podman" | "--default", ..] => boxed::run(words),
-        ["box-answers", pid, project, model, own, log] => {
-            boxed::answers(pid, project, model, own, log)
+        // The older name.
+        ["box", rest @ ..] => isolate::run(rest),
+        ["--" | "--vm" | "--podman" | "--default", ..] => isolate::run(words),
+        ["answers", pid, project, model, own, log, container] => {
+            isolate::answers(pid, project, model, own, log, container)
         }
-        ["box-inside", uid, gid, home, project, model, command @ ..] if !command.is_empty() => {
-            boxed::inside(uid, gid, home, project, model, command)
+        ["inside", uid, gid, home, project, model, command @ ..] if !command.is_empty() => {
+            isolate::inside(uid, gid, home, project, model, command)
                 .map(|code| std::process::exit(code))
         }
-        ["log"] => boxed::log(None, false),
-        ["log", "--follow"] => boxed::log(None, true),
-        ["log", project] => boxed::log(Some(project), false),
-        ["log", project, "--follow"] => boxed::log(Some(project), true),
-        ["boxes"] => boxed::boxes(),
-        ["kill", name] => boxed::stop(name),
-        ["box-ports", model] => boxed::ports(model),
-        ["box-tool", program, args @ ..] => {
-            boxed::use_tool(program, args).map(|code| std::process::exit(code))
+        ["log"] => isolate::log(None, false),
+        ["log", "--follow"] => isolate::log(None, true),
+        ["log", project] => isolate::log(Some(project), false),
+        ["log", project, "--follow"] => isolate::log(Some(project), true),
+        ["kill", name] => isolate::stop(name),
+        ["ports", model] => isolate::ports(model),
+        ["tool", program, args @ ..] => {
+            isolate::use_tool(program, args).map(|code| std::process::exit(code))
         }
-        ["box-clipboard", args @ ..] => clipboard::paste(args),
-        ["ask", rest @ ..] if !rest.is_empty() => boxed::ask(rest),
-        ["asks"] => boxed::asks(),
-        ["allow"] => boxed::answer_all(),
-        ["allow", number] => boxed::say(number, true, false),
-        ["allow", number, "--always"] => boxed::say(number, true, true),
-        ["deny", number] => boxed::say(number, false, false),
+        ["clipboard", args @ ..] => clipboard::paste(args),
+        ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
+        ["asks"] => isolate::asks(),
+        ["allow"] => isolate::answer_all(),
+        ["allow", number] => isolate::say(number, true, false),
+        ["allow", number, "--always"] => isolate::say(number, true, true),
+        ["deny", number] => isolate::say(number, false, false),
         ["diff", name] => {
             let text = output(&host_of(name)?, &plan::diff(name))?;
             for line in plan::readable_diff(&text) {
@@ -684,7 +683,7 @@ fn wait_for_user_session(name: &str, host: &str, user: &User) -> Result<()> {
 
 fn list() -> Result<()> {
     println!("koppis:");
-    match boxed::running() {
+    match isolate::running() {
         Ok(all) if all.is_empty() => println!("  none runs"),
         Ok(all) => all.iter().for_each(|line| println!("  {line}")),
         Err(why) => println!("  {why}"),

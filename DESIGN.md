@@ -1,6 +1,6 @@
 # How koppi is built
 
-Koppi isolates an agent (docs/box.md). The rest of this text is about the machines, which move to pata.
+Koppi isolates an agent (docs/isolation.md). The rest of this text is about the machines, which move to pata.
 
 - **Always a container.** The directory says what is in it: a project, `~/dev` or the whole home. An agent never runs
   without one just because of the place where it started.

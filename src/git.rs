@@ -1,5 +1,5 @@
-//! Git of a box with GitHub. The login never goes into the box: a token of GitHub is for all
-//! repositories of the user. The box asks for a repository here, and only those that it may use get
+//! Git of a koppi with GitHub. The login never goes into the koppi: a token of GitHub is for all
+//! repositories of the user. The koppi asks for a repository here, and only those that it may use get
 //! the login outside.
 
 use std::fs;
@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use crate::http::{Head, copy_plain};
 
-/// The port in the box.
+/// The port in the koppi.
 pub const PORT: u16 = 3129;
 
 // --- pure logic ---
@@ -79,7 +79,7 @@ pub fn of_address(address: &str) -> Option<String> {
 
 // --- the connection ---
 
-/// The repository that the project belongs to. A box cannot change `.git/config`.
+/// The repository that the project belongs to. A koppi cannot change `.git/config`.
 pub fn origin(project: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -91,9 +91,9 @@ pub fn origin(project: &Path) -> Option<String> {
 }
 
 pub fn refuse(stream: &mut UnixStream, why: &str) {
-    let body = format!("koppi box: {why}\n");
+    let body = format!("koppi: {why}\n");
     let size = body.len();
-    let head = "HTTP/1.1 403 Closed in this box\r\nConnection: close\r\nContent-Type: text/plain";
+    let head = "HTTP/1.1 403 Closed in this koppi\r\nConnection: close\r\nContent-Type: text/plain";
     let _ = stream.write_all(format!("{head}\r\nContent-Length: {size}\r\n\r\n{body}").as_bytes());
 }
 

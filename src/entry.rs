@@ -1,6 +1,6 @@
-//! The first process of a box. It holds each program that starts in the box until the log outside
-//! has it, so there is no way around the log. The user of the box has root there, but the kernel
-//! does not let anybody in a container kill or debug its first process, and with it the box ends.
+//! The first process of a koppi. It holds each program that starts in the koppi until the log outside
+//! has it, so there is no way around the log. The user of the koppi has root there, but the kernel
+//! does not let anybody in a container kill or debug its first process, and with it the koppi ends.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -64,7 +64,7 @@ extern "C" fn forward(signal: libc::c_int) {
     }
 }
 
-/// Runs `command`, which becomes the user of the box, and gives its exit code. `trail` leads to
+/// Runs `command`, which becomes the user of the koppi, and gives its exit code. `trail` leads to
 /// the log.
 pub fn run(command: &mut Command, trail: UnixStream) -> Result<i32, String> {
     let failed = |err: std::io::Error| err.to_string();
@@ -81,8 +81,8 @@ pub fn run(command: &mut Command, trail: UnixStream) -> Result<i32, String> {
     let (mut mine, theirs) = UnixStream::pair().map_err(failed)?;
     let watch = std::thread::spawn(move || {
         let done = listener(&mut mine).and_then(|listener| hold(&listener, trail));
-        // Without the log there is no box.
-        eprintln!("koppi: the box ends: {}", done.err().unwrap_or_default());
+        // Without the log there is no koppi.
+        eprintln!("koppi: the koppi ends: {}", done.err().unwrap_or_default());
         std::process::exit(1)
     });
     // SAFETY: only system calls between fork and exec.
@@ -97,7 +97,7 @@ pub fn run(command: &mut Command, trail: UnixStream) -> Result<i32, String> {
             // The first process has it now.
             theirs.read_exact(&mut [0])?;
             libc::close(fd);
-            // The rest of the box cannot get these back, also not with sudo.
+            // The rest of the koppi cannot get these back, also not with sudo.
             // A virtual machine begins with all of them.
             for capability in (0..64).filter(|each| !CAPABILITIES.contains(each)) {
                 let has = libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) == 1;
@@ -289,14 +289,14 @@ fn text(memory: &File, at: u64) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A program of root that runs before the box is open.
+/// A program of root that runs before the koppi is open.
 /// This is the first process of a virtual machine, not of a container.
 pub fn is_machine() -> bool {
     std::fs::read_to_string("/proc/cmdline").is_ok_and(|line| line.contains("init=/init.krun"))
         && std::process::id() == 1
 }
 
-/// The kernel of a machine is only of this box, so root could let it start programs that the log does
+/// The kernel of a machine is only of this koppi, so root could let it start programs that the log does
 /// not get, such as one for a core file. In a container podman closes these.
 pub fn close_kernel() -> Result<(), String> {
     prepare(
@@ -332,5 +332,5 @@ pub fn prepare(script: &str, args: &[&str]) -> Result<(), String> {
         .map_err(|err| format!("sh: {err}"))?;
     done.success()
         .then_some(())
-        .ok_or_else(|| "the user of the box could not be made".into())
+        .ok_or_else(|| "the user of the koppi could not be made".into())
 }

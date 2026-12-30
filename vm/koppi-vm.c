@@ -1,5 +1,5 @@
 // Runs a command as the first process of a virtual machine whose files are those of this container
-// (docs/box.md): koppi-vm <cpus> <MiB> <socket> <command> [<argument>...]
+// (docs/isolation.md): koppi-vm <cpus> <MiB> <socket> <command> [<argument>...]
 //
 // The machine has no network card, and no TSI, which would lead its sockets through this process. Port 1 of
 // vsock leads to <socket>, and that is the only way out.
@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     int kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm < 0) {
         perror("koppi: /dev/kvm");
-        fprintf(stderr, "koppi: this box needs a virtual machine: run substrate/kvm.sh of koppi on the host\n");
+        fprintf(stderr, "koppi: this koppi needs a virtual machine: run substrate/kvm.sh of koppi on the host\n");
         return 125;
     }
     close(kvm);
@@ -66,11 +66,11 @@ int main(int argc, char **argv)
         krun_init_builder_env_var(init, KRUN_STR(*each));
     char *dir = getcwd(NULL, 0);
     krun_init_builder_workdir(init, KRUN_PATH(dir ? dir : "/"));
-    char host[256] = "box";
+    char host[256] = "koppi";
     gethostname(host, sizeof host - 1);
     krun_init_builder_hostname(init, KRUN_STR((const char *)&host[0]));
     krun_init_builder_rlimit(init, KRUN_INIT_RESOURCE_NOFILE, 65536, 524288);
-    // `koppi box-inside` guards the log, and nothing in a machine can kill or debug its first process.
+    // `koppi inside` guards the log, and nothing in a machine can kill or debug its first process.
     krun_init_builder_workload_as_pid1(init, true);
     // It must live as long as the machine.
     KrunInitConfig config = krun_init_builder_build(init);

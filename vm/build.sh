@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds what `koppi box --vm` needs, in a container: libkrun with its first process, the kernel for the
+# Builds what `koppi --vm` needs, in a container: libkrun with its first process, the kernel for the
 # machine, and koppi-vm. They go to ~/.local/share/koppi/vm. Takes about two minutes.
 set -euo pipefail
 cd "$(dirname "$0")"

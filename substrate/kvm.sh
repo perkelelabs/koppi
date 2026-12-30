@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lets the koppis of one user start virtual machines (docs/box.md). Run it on the host, not in a koppi:
+# Lets the koppis of one user start virtual machines (docs/isolation.md). Run it on the host, not in a koppi:
 #   sudo substrate/kvm.sh [<user>]
 # Rootless podman does not carry the group `kvm` into a container, so the device belongs to the user.
 # Undo: rm /etc/udev/rules.d/70-koppi-kvm.rules, then the two udevadm lines.

@@ -1,5 +1,5 @@
-//! `koppi box`: a command in a container of its own that sees one project, and `koppi ask`,
-//! with which it gets one secret at a time when the user says yes outside. See docs/box.md.
+//! `koppi`: a command in a container of its own that sees one project, and `koppi ask`,
+//! with which it gets one secret at a time when the user says yes outside. See docs/isolation.md.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,21 +23,21 @@ use crate::{clipboard, entry, git, net, tools};
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Where a box has the socket for its questions.
+/// Where a koppi has the socket for its questions.
 pub const ASK: &str = "/run/koppi/ask";
-/// What a project may have: in its directory, and in those above it. The box sees it and cannot change it.
+/// What a project may have: in its directory, and in those above it. The koppi sees it and cannot change it.
 const CONFIG: &str = "koppi.toml";
-/// The files that the user said yes to. No box sees this.
+/// The files that the user said yes to. No koppi sees this.
 const APPROVED: &str = ".local/state/koppi/approved";
-/// The programs of a box that stand in for those outside.
+/// The programs of a koppi that stand in for those outside.
 const TOOLS: &str = "/run/koppi/bin";
-/// Of a box, below its own directory: where the user gives it more.
+/// Of a koppi, below its own directory: where the user gives it more.
 const CONTROL: &str = "control";
-/// `pass <name>` and `pass show <name>` work in a box as they do outside.
+/// `pass <name>` and `pass show <name>` work in a koppi as they do outside.
 const PASS: &str = "#!/bin/sh\n[ \"$1\" = show ] && shift\nexec koppi ask pass \"$@\"\n";
 /// So does `tokenhub lease <provider> [<account>] --print-token`.
 const TOKENHUB: &str = r#"#!/bin/sh
-fail() { echo "tokenhub: a box only has: tokenhub lease <provider> [<account>] --print-token" >&2; exit 2; }
+fail() { echo "tokenhub: a koppi only has: tokenhub lease <provider> [<account>] --print-token" >&2; exit 2; }
 [ "$1" = lease ] || fail
 shift
 which= print=
@@ -52,12 +52,12 @@ done
 exec koppi ask token "$which"
 "#;
 /// `mailbox` and `web3` run outside: see `tools`.
-const BROKER: &str = "#!/bin/sh\nexec koppi box-tool \"${0##*/}\" \"$@\"\n";
+const BROKER: &str = "#!/bin/sh\nexec koppi tool \"${0##*/}\" \"$@\"\n";
 /// The images of the clipboard: see `clipboard`.
-const WL_PASTE: &str = "#!/bin/sh\nexec koppi box-clipboard \"$@\"\n";
+const WL_PASTE: &str = "#!/bin/sh\nexec koppi clipboard \"$@\"\n";
 const AGENTLEMAN: &str = r#"#!/bin/sh
 [ "$1" = launch ] && { shift 2; exec "$@"; }
-exec koppi box-tool agentleman "$@"
+exec koppi tool agentleman "$@"
 "#;
 /// An answer is a secret, not a file.
 const LONGEST: u64 = 1 << 20;
@@ -69,7 +69,7 @@ const CODEX_HOSTS: [&str; 1] = ["chatgpt.com"];
 
 // --- pure logic ---
 
-/// One directory of the computer in the box.
+/// One directory of the computer in the koppi.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub from: String,
@@ -120,7 +120,7 @@ impl Reach {
     }
 }
 
-/// Runs as root in a new box: the user of the image becomes `agent`. What the box installs is gone with it, but not its home.
+/// Runs as root in a new koppi: the user of the image becomes `agent`. What the koppi installs is gone with it, but not its home.
 const START: &str = r#"
 id -un "$1" >/dev/null 2>&1 || useradd -M -U -u "$1" -s /usr/bin/zsh agent || exit 1
 user=$(id -un "$1") && { [ "$user" = agent ] || {
@@ -134,9 +134,9 @@ ln -sfn "$3" /w && ln -sfn "$2/dev" /p
 [ "$2" = /home/agent ] || [ -e /home/agent ] || ln -s "$2" /home/agent
 # The hooks of the agents name this one, and it tells the one outside.
 ln -sfn /run/koppi/bin/agentleman /usr/local/bin/agentleman
-# Podman in the box is that of the user, in a user namespace of its own. Its containers have the network of the box,
-# so they reach what the box may reach. With the capability on the file, and not as root, the kernel lets
-# newuidmap write the numbers: the box has no CAP_SYS_ADMIN.
+# Podman in the koppi is that of the user, in a user namespace of its own. Its containers have the network of the koppi,
+# so they reach what the koppi may reach. With the capability on the file, and not as root, the kernel lets
+# newuidmap write the numbers: the koppi has no CAP_SYS_ADMIN.
 if [ -x /usr/bin/newuidmap ]; then
     chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap
     setcap cap_setuid+ep /usr/bin/newuidmap && setcap cap_setgid+ep /usr/bin/newgidmap
@@ -148,7 +148,7 @@ fi
 install -d -m 700 -o "$1" "/run/user/$1"
 usermod -d "$2" agent > /dev/null 2>&1
 if [ -e "$2/.local/bin/.koppi" ]; then
-    # The whole home is here: this directory is one of the box, in the place of the programs of the computer.
+    # The whole home is here: this directory is one of the koppi, in the place of the programs of the computer.
     find /usr/local/bin -mindepth 1 -maxdepth 1 -exec ln -sfn -t "$2/.local/bin" {} + && chown -R -h agent:agent "$2/.local/bin"
 else
     mkdir -p "$2/.local" && ln -sfn /usr/local/bin "$2/.local/bin" && chown -h agent:agent "$2/.local" "$2/.local/bin"
@@ -157,6 +157,8 @@ fi
 
 /// The label of the container that has the directory.
 const PROJECT: &str = "koppi.project";
+/// The label with the name of its directory in `~/.local/state/koppi/run`.
+const OWN: &str = "koppi.own";
 
 /// The host name in a koppi: the machine and the path in the home, such as `x-dev-shop`. A long one keeps its
 /// end, with a number of the whole path, so that two of them stay two.
@@ -204,7 +206,7 @@ pub fn host_name(machine: &str, home: &str, project: &str) -> String {
     format!("{start}-{}", end.trim_matches('-'))
 }
 
-/// The arguments of podman up to the image. All that is not named here is not in the box.
+/// The arguments of podman up to the image. All that is not named here is not in the koppi.
 pub fn podman(
     name: &str,
     host: &str,
@@ -228,10 +230,10 @@ pub fn podman(
         "--network=none",
         "--user=0:0",
         "--security-opt=label=disable",
-        // Podman in the box mounts a /proc for its containers, and the kernel only lets it when this one hides
-        // nothing. The box is no root of the host, so the files there stay closed for it.
+        // Podman in the koppi mounts a /proc for its containers, and the kernel only lets it when this one hides
+        // nothing. The koppi is no root of the host, so the files there stay closed for it.
         "--security-opt=unmask=/proc/*",
-        // That of the host. The box has its own.
+        // That of the host. The koppi has its own.
         "--unsetenv=CONTAINER_HOST",
         "--shm-size=1g",
         "--tz=local",
@@ -268,7 +270,7 @@ pub fn podman(
 }
 
 /// Systemd puts containers into `user.slice`, with the builds in the background, and a desktop can give that
-/// slice very little of the processors. A box is a program that the user waits for: a virtual machine wakes
+/// slice very little of the processors. A koppi is a program that the user waits for: a virtual machine wakes
 /// up thousands of times before it is open, and behind the builds that took 45 seconds and not two. So it goes to
 /// the applications, with less weight than one of them. A podman of another computer has no desktop.
 fn slice(is_remote: bool, runtime: Option<&Path>) -> &'static [&'static str] {
@@ -279,7 +281,7 @@ fn slice(is_remote: bool, runtime: Option<&Path>) -> &'static [&'static str] {
     &["--cgroup-parent=app.slice", "--cpu-shares=205"]
 }
 
-/// The environment variables that go into a box. Others can be a secret or lead to something
+/// The environment variables that go into a koppi. Others can be a secret or lead to something
 /// outside.
 pub fn is_shown(name: &str) -> bool {
     const NAMES: [&str; 11] = [
@@ -357,7 +359,7 @@ pub fn lease(which: &str) -> Result<Vec<String>> {
     let (provider, account) = which.split_once('/').unwrap_or((which, ""));
     if provider == "github" {
         return Err(
-            "a token of GitHub is for all repositories, so a box gets none. git works for \
+            "a token of GitHub is for all repositories, so a koppi gets none. git works for \
                     its own one, and for others: koppi ask repo <owner>/<name>"
                 .into(),
         );
@@ -378,13 +380,13 @@ pub fn question(text: &str) -> Option<(&str, &str)> {
         .map(|(name, rest)| (name, rest.trim()))
 }
 
-// --- the box ---
+// --- the koppi ---
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().ok_or_else(|| "there is no home".into())
 }
 
-/// The questions of all boxes: only outside of them. In the home, because podman runs on the host
+/// The questions of all koppis: only outside of them. In the home, because podman runs on the host
 /// of the koppi, which has the same home and not the same /run.
 fn questions() -> Result<PathBuf> {
     let dir = home()?.join(".local/state/koppi/run");
@@ -398,6 +400,13 @@ fn private(dir: &Path) -> Result<()> {
         .mode(0o700)
         .create(dir);
     made.map_err(|err| format!("{}: {err}", dir.display()))
+}
+
+/// `KOPPI_NO_BOX` is the older name, which sessions from before still have.
+fn has_none() -> bool {
+    ["NO_KOPPI", "KOPPI_NO_BOX"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 pub fn run(words: &[&str]) -> Result<()> {
@@ -429,7 +438,7 @@ pub fn run(words: &[&str]) -> Result<()> {
             Err("this is in a koppi already".into())
         };
     }
-    if has_choice && std::env::var_os("KOPPI_NO_BOX").is_some_and(|value| !value.is_empty()) {
+    if has_choice && has_none() {
         return plain();
     }
     let home = home()?;
@@ -458,7 +467,7 @@ pub fn run(words: &[&str]) -> Result<()> {
     }
     let own = own_name();
     let run = questions()?.join(&own);
-    // The remains of a box with the same number.
+    // The remains of a koppi with the same number.
     let _ = fs::remove_dir_all(&run);
     let done = start(&home, &project, reach, &rights, &own, &run, command);
     // Only an error comes back. After the start, the one that answers does this.
@@ -481,6 +490,18 @@ fn own_name() -> String {
     format!("{host}-{}", std::process::id())
 }
 
+/// The homes of the koppis were in `box` before. A koppi of then still runs with the old path, so a link stays.
+fn move_homes(home: &Path) -> Result<()> {
+    let dir = home.join(".local/state/koppi");
+    let (old, new) = (dir.join("box"), dir.join("homes"));
+    if old.is_symlink() || !old.is_dir() || new.exists() {
+        return Ok(());
+    }
+    fs::rename(&old, &new)
+        .and_then(|()| std::os::unix::fs::symlink("homes", &old))
+        .map_err(|err| format!("{}: {err}", old.display()))
+}
+
 fn start(
     home: &Path,
     project: &Path,
@@ -492,18 +513,19 @@ fn start(
 ) -> Result<()> {
     let project_text = project.to_string_lossy().into_owned();
     let name = claude_name(&project_text);
-    let state = home.join(".local/state/koppi/box").join(&name);
+    move_homes(home)?;
+    let state = home.join(".local/state/koppi/homes").join(&name);
     let conversations = home.join(".claude/projects").join(&name);
     let logs = home.join(".local/state/koppi/log").join(&name);
     for dir in [state.as_path(), &conversations, &logs, run] {
         private(dir)?;
     }
-    // Two boxes can start at the same time. The lock ends with this process, or as it becomes podman.
+    // Two koppis can start at the same time. The lock ends with this process, or as it becomes podman.
     let lock = questions()?.join("lock");
     let lock = fs::File::create(&lock).map_err(|err| format!("{}: {err}", lock.display()))?;
     lock.lock().map_err(|err| format!("the lock: {err}"))?;
     if reach != Reach::Home {
-        // A box before this one could have left links in its home, and what is written there now would go through them.
+        // A koppi before this one could have left links in its home, and what is written there now would go through them.
         for path in [
             ".claude",
             ".codex",
@@ -567,7 +589,7 @@ fn start(
         Mount::new(&tools, TOOLS, false),
         Mount::new(&socket, ASK, true),
     ];
-    // Two boxes of one project have the same numbers of processes.
+    // Two koppis of one project have the same numbers of processes.
     let processes = Mount::new(&sessions, &own_home(".claude/sessions"), true);
     if reach == Reach::Home {
         mounts.extend(whole_home(home, &state, run)?);
@@ -604,7 +626,7 @@ fn start(
         Reach::Home => {}
     }
 
-    // Never less than what the rights say: without KVM there is no box.
+    // Never less than what the rights say: without KVM there is no koppi.
     let machine = is_machine(rights).then(machine).transpose()?;
     if let Some(machine) = &machine {
         mounts.push(Mount::new(&machine.dir, MACHINE, false));
@@ -619,7 +641,7 @@ fn start(
         .map(|(name, _)| name.to_string_lossy().into_owned())
         .filter(|name| is_shown(name))
         .collect();
-    // Only for the box: podman itself needs its own HOME and PATH. None of these is a secret.
+    // Only for the koppi: podman itself needs its own HOME and PATH. None of these is a secret.
     let mut set = |name: &str, value: &str| env.push(format!("{name}={value}"));
     // The login that tokenhub made for this session.
     if let Some(dir) = std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR") {
@@ -644,7 +666,7 @@ fn start(
             }
         }
     }
-    // A box has neither SSH nor a login: `git` outside looks at the repository and adds it.
+    // A koppi has neither SSH nor a login: `git` outside looks at the repository and adds it.
     let gateway = format!("url.http://127.0.0.1:{}/.insteadOf", git::PORT);
     let addresses = [
         "https://github.com/",
@@ -686,35 +708,37 @@ fn start(
         set("CODEX_HOME", &dir.to_string_lossy());
     }
     let short = project.file_name().unwrap_or_default().to_string_lossy();
-    // The second one is the older name.
-    for key in ["KOPPI", "KOPPI_BOX"] {
-        set(key, &short);
-    }
+    set("KOPPI", &short);
 
     // The one that answers stays outside. This process becomes podman, so that signals, the
     // terminal and the exit code are those of the command.
-    let container = format!("koppi-box-{own}");
+    let host = host_name(&machine_name(), &home.to_string_lossy(), &project_text);
+    let container = format!("koppi-{host}-{}", std::process::id());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let log = logs.join(format!("{}-{own}.jsonl", now.unwrap_or_default().as_secs()));
     // An error in it shows here, and not in the one that answers.
     Log::new(&log, Stops::default(), Box::new(|| {}))?.event(
         "start",
         json!({
-            "project": project_text, "box": own, "command": command,
+            "project": project_text, "koppi": own, "command": command,
             "runtime": if machine.is_some() { "vm" } else { "podman" },
         }),
     );
     let model = model_ports();
     Command::new(&program)
         .args([
-            "box-answers",
+            "answers",
             &std::process::id().to_string(),
             &project_text,
             &model,
             own,
             &log.to_string_lossy(),
+            &container,
         ])
-        // For agentleman: what this box is to it.
+        // For agentleman: what this koppi is to it.
+        .env("AGENTLEMAN_KOPPI_PID", std::process::id().to_string())
+        .env("AGENTLEMAN_KOPPI_ARGS", json!(command).to_string())
+        // The names that an older agentleman reads.
         .env("AGENTLEMAN_BOX_PID", std::process::id().to_string())
         .env("AGENTLEMAN_BOX_ARGS", json!(command).to_string())
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
@@ -731,7 +755,7 @@ fn start(
         .env("TYTTYY_CONTROL", run.join(CONTROL))
         .args(podman(
             &container,
-            &host_name(&machine_name(), &home.to_string_lossy(), &project_text),
+            &host,
             &project_text,
             ids,
             tty,
@@ -744,10 +768,11 @@ fn start(
                 .as_deref()
                 .map(Path::new),
         ))
+        .arg(format!("--label={OWN}={own}"))
         .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
         .arg(image()?)
         .args(machine.iter().flat_map(Machine::command))
-        .args(["/run/koppi/bin/koppi", "box-inside"])
+        .args(["/run/koppi/bin/koppi", "inside"])
         .args([&ids.uid.to_string(), &ids.gid.to_string()])
         .arg(home)
         .arg(&project_text)
@@ -817,7 +842,7 @@ fn others(home: &Path, rights: &Rights) -> Result<Vec<Mount>> {
 fn whole_home(home: &Path, state: &Path, run: &Path) -> Result<Vec<Mount>> {
     let nothing = run.join("nothing");
     let programs = run.join("programs");
-    // The podman of the box must not share the store of the one outside.
+    // The podman of the koppi must not share the store of the one outside.
     let store = state.join(".local/share/containers");
     for dir in [&nothing, &programs, &store] {
         private(dir)?;
@@ -892,7 +917,7 @@ fn held(home: &Path, places: Vec<(PathBuf, Mount)>) -> Result<Vec<Mount>> {
     let mut all = vec![Mount::new(home, &home.to_string_lossy(), true)];
     for (path, mount) in places {
         let parent = path.parent().unwrap_or(home);
-        // Podman would follow a link, and the box could change it.
+        // Podman would follow a link, and the koppi could change it.
         if fs::canonicalize(&path).ok().as_deref() != Some(&path) {
             return Err(format!(
                 "{} is behind a link: a koppi with the whole home could change it",
@@ -919,10 +944,10 @@ fn is_machine(rights: &Rights) -> bool {
     rights.vm == Some(true)
 }
 
-/// Where the box has the files of [`Machine`].
+/// Where the koppi has the files of [`Machine`].
 const MACHINE: &str = "/run/koppi/vm";
 
-/// A box in a virtual machine of its own, in the container: a hole in the kernel of the machine
+/// A koppi in a virtual machine of its own, in the container: a hole in the kernel of the machine
 /// leads only to the container.
 struct Machine {
     /// `koppi-vm`, its libraries and the kernel, from vm/build.sh.
@@ -1015,8 +1040,8 @@ fn image() -> Result<String> {
         .ok_or_else(|| "there is no image on this computer: koppi image build".into())
 }
 
-/// The settings and hooks of a repository name programs, and git runs them outside of the box too:
-/// for the user, for `osmosis` and for `git-home`. So the box cannot change them. A mount of `.git`
+/// The settings and hooks of a repository name programs, and git runs them outside of the koppi too:
+/// for the user, for `osmosis` and for `git-home`. So the koppi cannot change them. A mount of `.git`
 /// itself keeps it from being replaced as a whole.
 fn guard_git(home: &Path, project: &Path) -> Result<Vec<Mount>> {
     let git = project.join(".git");
@@ -1069,14 +1094,14 @@ fn guard(git: &Path) -> Result<Vec<Mount>> {
     Ok(all)
 }
 
-/// The box can only read the `koppi.toml` of a project, and git does not show one that koppi made.
+/// The koppi can only read the `koppi.toml` of a project, and git does not show one that koppi made.
 fn guard_config(home: &Path, project: &Path) -> Result<Option<Mount>> {
     let file = project.join(CONFIG);
     if below_dev(home, &project.to_string_lossy()).is_none() {
         return Ok(None);
     }
     let info = project.join(".git/info");
-    // The box can write there: a link could lead to another file.
+    // The koppi can write there: a link could lead to another file.
     if fs::canonicalize(&info).is_ok_and(|real| real == info) {
         let exclude = info.join("exclude");
         let line = format!("/{CONFIG}");
@@ -1093,7 +1118,7 @@ fn guard_config(home: &Path, project: &Path) -> Result<Option<Mount>> {
     Ok(Some(Mount::new(&file, &file.to_string_lossy(), false)))
 }
 
-/// The ports of the model on this computer, such as `4001,4002`: `tokenhub run` adds the login there. The box gets
+/// The ports of the model on this computer, such as `4001,4002`: `tokenhub run` adds the login there. The koppi gets
 /// ports with the same numbers.
 fn model_ports() -> String {
     let names = [
@@ -1124,7 +1149,7 @@ fn numbers(ports: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Where a box has the logins that tokenhub made for this session. They work for some hours and cannot make new ones.
+/// Where a koppi has the logins that tokenhub made for this session. They work for some hours and cannot make new ones.
 const LOGIN: &str = "/run/koppi/login";
 
 /// Codex and agy have their login in a file, and tokenhub writes a new one there before it ends.
@@ -1141,7 +1166,7 @@ fn copy_logins(home: &Path, run: &Path) {
             continue;
         }
         let next = to.with_extension("new");
-        // The box could put a link there.
+        // The koppi could put a link there.
         let _ = fs::remove_file(&next);
         let file = fs::OpenOptions::new()
             .write(true)
@@ -1197,7 +1222,7 @@ fn codex_settings(own: &str, home: &str, project: &str) -> String {
     out.join("\n")
 }
 
-/// In the home of a box. It could put a link there.
+/// In the home of a koppi. It could put a link there.
 fn replace(to: &Path, text: &str) -> Result<()> {
     let new = to.with_extension(format!("{}.new", std::process::id()));
     let _ = fs::remove_file(&new);
@@ -1223,7 +1248,7 @@ fn drop_links(top: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The places of the mounts in the home of the box. Podman would make them as its own root, and the user could not
+/// The places of the mounts in the home of the koppi. Podman would make them as its own root, and the user could not
 /// delete them.
 fn make_places(home: &Path, state: &Path, mounts: &[Mount]) -> Result<()> {
     // From older versions.
@@ -1253,7 +1278,7 @@ fn make_places(home: &Path, state: &Path, mounts: &[Mount]) -> Result<()> {
     Ok(())
 }
 
-/// The conversation that `command` continues, when it began outside of a box: Codex and agy have those of all projects
+/// The conversation that `command` continues, when it began outside of a koppi: Codex and agy have those of all projects
 /// in one place.
 fn bring_talk(home: &Path, state: &Path, talks: &Path, project: &str, command: &[&str]) {
     let Some(id) = command.iter().find_map(|word| talk(word)) else {
@@ -1345,7 +1370,7 @@ fn agy_files(agy: &Path, id: &str) -> Vec<PathBuf> {
         .map(|end| PathBuf::from(format!("conversations/{id}.{end}")))
         .collect();
     let top = Path::new("brain").join(id);
-    // Not through a link that a box made.
+    // Not through a link that a koppi made.
     if !agy.join(&top).is_symlink() {
         let files = files_below(&agy.join(top), 6);
         all.extend(
@@ -1392,11 +1417,11 @@ fn copy_agy(from: &Path, to: &Path, id: &str) {
     }
 }
 
-/// At the end of a box: the conversations that agy had there since `start`, for the lists and the sync outside.
+/// At the end of a koppi: the conversations that agy had there since `start`, for the lists and the sync outside.
 /// One of outside that another project has stays as it is.
 fn keep_agy(home: &Path, state: &Path, project: &str, start: std::time::SystemTime) {
     let (from, to) = (state.join(AGY), home.join(AGY));
-    // The box is gone, so no new link can come.
+    // The koppi is gone, so no new link can come.
     if ["conversations", "brain"]
         .iter()
         .any(|name| drop_links(state, &Path::new(AGY).join(name)).is_err())
@@ -1461,7 +1486,7 @@ fn seed_agy(home: &Path, state: &Path, project: &str) -> Result<()> {
     Ok(())
 }
 
-/// Skills are often links into a project that the box does not see otherwise.
+/// Skills are often links into a project that the koppi does not see otherwise.
 fn skills(home: &Path) -> Vec<Mount> {
     let dev = home.join("dev");
     let mut all: Vec<Mount> = Vec::new();
@@ -1486,7 +1511,7 @@ fn skills(home: &Path) -> Vec<Mount> {
     all
 }
 
-/// The first program in the box, as root: makes the user, starts the ports, and holds the command.
+/// The first program in the koppi, as root: makes the user, starts the ports, and holds the command.
 pub fn inside(
     uid: &str,
     gid: &str,
@@ -1522,7 +1547,7 @@ fn begin(
     entry::prepare(START, &[uid, home, project])?;
     let number = |text: &str| text.parse::<u32>().map_err(|err| err.to_string());
     let mut ports = Command::new("/run/koppi/bin/koppi")
-        .args(["box-ports", model])
+        .args(["ports", model])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .uid(number(uid)?)
@@ -1563,7 +1588,7 @@ fn configs(home: &Path, project: &str) -> Vec<PathBuf> {
     all
 }
 
-/// Never through a link, which a box could have made.
+/// Never through a link, which a koppi could have made.
 fn read_config(file: &Path) -> Result<Option<String>> {
     let failed = |err: std::io::Error| format!("{}: {err}", file.display());
     let opened = fs::OpenOptions::new()
@@ -1585,7 +1610,7 @@ fn read_config(file: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// In place: a box that runs shows this one file, and not a new one with its name.
+/// In place: a koppi that runs shows this one file, and not a new one with its name.
 fn write_config(file: &Path, text: &str) -> Result<()> {
     fs::OpenOptions::new()
         .write(true)
@@ -1597,7 +1622,7 @@ fn write_config(file: &Path, text: &str) -> Result<()> {
         .map_err(|err| format!("{}: {err}", file.display()))
 }
 
-/// A box cannot make a file that is there.
+/// A koppi cannot make a file that is there.
 fn make_config(file: &Path) -> Result<()> {
     match read_config(file)? {
         None => write_config(file, rights::TEMPLATE),
@@ -1681,7 +1706,7 @@ fn changes(old: &str, new: &str) -> String {
 }
 
 /// The files are read for each question, so that a new right works at once. One that the user did not see only
-/// makes the box tighter.
+/// makes the koppi tighter.
 fn rights_of(home: &Path, project: &str) -> Result<Rights> {
     let mut rights = Rights::default();
     for file in configs(home, project) {
@@ -1735,11 +1760,11 @@ fn seed_claude(home: &Path, state: &Path, project: &str) -> Result<()> {
 
 // --- questions and answers ---
 
-/// Outside, one for each box: takes its questions and waits for the user. Ends with the box.
+/// Outside, one for each koppi: takes its questions and waits for the user. Ends with the koppi.
 /// What the threads of the one that answers need.
 struct Outside {
     dir: PathBuf,
-    /// Of this box: gone at its end.
+    /// Of this koppi: gone at its end.
     run: PathBuf,
     project: String,
     model: Vec<u16>,
@@ -1751,7 +1776,7 @@ struct Outside {
     has_browser: AtomicBool,
     /// The number of the next command of `tool`.
     tools: AtomicU32,
-    /// What the user gave to this box only.
+    /// What the user gave to this koppi only.
     extra: Mutex<Rights>,
     /// The questions that wait for the user, or for one that takes the answer.
     asked: Mutex<HashMap<String, Arc<Asked>>>,
@@ -1785,7 +1810,14 @@ fn kill(container: &str) {
         .status();
 }
 
-pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> Result<()> {
+pub fn answers(
+    pid: &str,
+    project: &str,
+    model: &str,
+    own: &str,
+    log: &str,
+    container: &str,
+) -> Result<()> {
     use std::os::fd::AsFd;
     let stdin = std::io::stdin();
     let listener = stdin
@@ -1796,7 +1828,7 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
     listener
         .set_nonblocking(true)
         .map_err(|err| err.to_string())?;
-    let container = format!("koppi-box-{own}");
+    let container = container.to_owned();
     let dir = questions()?;
     let name = container.clone();
     let all = Arc::new(Outside {
@@ -1859,14 +1891,14 @@ pub fn answers(pid: &str, project: &str, model: &str, own: &str, log: &str) -> R
         .status();
     let home = home()?;
     let name = claude_name(project);
-    // Another box of the project can still write to them.
-    let command = std::env::var("AGENTLEMAN_BOX_ARGS").unwrap_or_default();
+    // Another koppi of the project can still write to them.
+    let command = std::env::var("AGENTLEMAN_KOPPI_ARGS").unwrap_or_default();
     let command: Vec<String> = serde_json::from_str(&command).unwrap_or_default();
     let is_apart = reach_of(&home.to_string_lossy(), project) != Ok(Reach::Home);
     if is_apart && command.first().is_some_and(|program| program == "agy") {
         keep_agy(
             &home,
-            &home.join(".local/state/koppi/box").join(name),
+            &home.join(".local/state/koppi/homes").join(name),
             project,
             start,
         );
@@ -1946,7 +1978,7 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
     }
 }
 
-/// `mailbox` or `web3` for the box.
+/// `mailbox` or `web3` for the koppi.
 fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
     let failed = |err: std::io::Error| err.to_string();
     let mut lines = BufReader::new(stream.try_clone().map_err(failed)?);
@@ -1969,7 +2001,9 @@ fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
         tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text)?,
     }
     if request.program == "web3" && !has_word("web3", b"WEB3_MOUNT") {
-        return Err("this web3 is too old for a box: its browser would see all of the home".into());
+        return Err(
+            "this web3 is too old for a koppi: its browser would see all of the home".into(),
+        );
     }
     // In the home: a browser is a container of the host.
     let top = all.run.join("tools");
@@ -2023,7 +2057,7 @@ fn end_browser(files: &Path) {
     }
 }
 
-/// The browser of this box: a container of its own, which sees only the files of the commands.
+/// The browser of this koppi: a container of its own, which sees only the files of the commands.
 fn web3(all: &Outside) -> Command {
     let mut command = Command::new("web3");
     command
@@ -2036,11 +2070,11 @@ fn web3(all: &Outside) -> Command {
     command
 }
 
-/// Where a conversation of the box is outside.
+/// Where a conversation of the koppi is outside.
 fn outside_path(all: &Outside, path: &str) -> Option<String> {
     let home = home().ok()?;
     let name = claude_name(&all.project);
-    let state = home.join(".local/state/koppi/box").join(&name);
+    let state = home.join(".local/state/koppi/homes").join(&name);
     let below = Path::new(path).strip_prefix(&home).ok()?;
     let conversations = Path::new(".claude/projects").join(&name);
     if reach_of(&home.to_string_lossy(), &all.project) == Ok(Reach::Home) {
@@ -2073,20 +2107,20 @@ fn has_word(program: &str, word: &[u8]) -> bool {
         .is_some_and(|data| data.windows(word.len()).any(|part| part == word))
 }
 
-/// Inside a box: runs `mailbox` or `web3` outside.
+/// Inside a koppi: runs `mailbox` or `web3` outside.
 pub fn use_tool(program: &str, args: &[&str]) -> Result<i32> {
-    let mut stream = net::outside("tool").ok_or("this is not in a box")?;
+    let mut stream = net::outside("tool").ok_or("this is not in a koppi")?;
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     tools::ask(&mut stream, program, &args)
 }
 
 /// `tyttyy` finds the conversation of Claude in `sessions/<pid>.json`, with the process that it
-/// sees: that of podman. The one of the box has the number that Claude has there.
+/// sees: that of podman. The one of the koppi has the number that Claude has there.
 fn show_session(run: &Path, pid: &str) -> Option<()> {
     let files = fs::read_dir(run.join("sessions")).ok()?.flatten();
     let files = files.filter(|file| file.path().extension().is_some_and(|end| end == "json"));
     let newest = files.max_by_key(|file| file.metadata().and_then(|data| data.modified()).ok())?;
-    // The box could put a link there.
+    // The koppi could put a link there.
     let mut options = fs::OpenOptions::new();
     let file = options
         .read(true)
@@ -2156,7 +2190,7 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
             check_right(key, value)?;
             if !always && (key == "see" || key == "change") {
                 return Err(
-                    "a box sees another project from its next start: give it always".into(),
+                    "a koppi sees another project from its next start: give it always".into(),
                 );
             }
             all.give(key, value, always)?;
@@ -2207,7 +2241,7 @@ fn check_path(path: &str) -> Result<()> {
         .ok_or_else(|| "a file is named by its full path, such as /home/me/key".into())
 }
 
-/// The file that the user said yes to, and not one that a link of the box leads to.
+/// The file that the user said yes to, and not one that a link of the koppi leads to.
 fn read_file(path: &str) -> Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
     let failed = |err: std::io::Error| format!("{path}: {err}");
@@ -2231,7 +2265,7 @@ fn read_file(path: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A command of the box on the computer of the user, who read and allowed all of this line. Gives what it
+/// A command of the koppi on the computer of the user, who read and allowed all of this line. Gives what it
 /// said, and an error has that too.
 fn run_outside(project: &Path, line: &str) -> Result<Vec<u8>> {
     let out = Command::new("sh")
@@ -2243,7 +2277,7 @@ fn run_outside(project: &Path, line: &str) -> Result<Vec<u8>> {
     if out.status.success() {
         return Ok(out.stdout);
     }
-    // The box reads 1000 bytes of an error: the end says why.
+    // The koppi reads 1000 bytes of an error: the end says why.
     let text = String::from_utf8_lossy(&out.stdout);
     let skip = text.chars().count().saturating_sub(200);
     let end: String = text.chars().skip(skip).collect();
@@ -2295,7 +2329,7 @@ fn state(all: &Outside) -> Result<Value> {
     Ok(state)
 }
 
-/// Each program of the box, before it starts. Only the first process of the box gets this: it asks
+/// Each program of the koppi, before it starts. Only the first process of the koppi gets this: it asks
 /// before there is an agent.
 fn trail(mut stream: UnixStream, all: &Outside) -> Option<()> {
     if all.has_trail.swap(true, Ordering::SeqCst) {
@@ -2317,12 +2351,12 @@ fn trail(mut stream: UnixStream, all: &Outside) -> Option<()> {
             break;
         }
     }
-    // The box ends with its first process. If it did not, it would be without a log.
+    // The koppi ends with its first process. If it did not, it would be without a log.
     kill(&all.container);
     None
 }
 
-/// The repositories of GitHub for which the box has the login: that of the project, those of the
+/// The repositories of GitHub for which the koppi has the login: that of the project, those of the
 /// projects that it can change, and those that the rights name.
 fn repositories(home: &Path, project: &str, rights: &Rights) -> Vec<String> {
     let mut all: Vec<String> = rights
@@ -2417,7 +2451,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     let (name, rest) = question(text).ok_or("this is no question")?;
     let home = home()?;
     if name == "net" {
-        // A yes opens the place for this box, or for the directory.
+        // A yes opens the place for this koppi, or for the directory.
         if !is_rule(rest) {
             return Err("this is no address".into());
         }
@@ -2449,7 +2483,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     if name == "run" {
         let (_, command) =
             reason(rest).ok_or("say why, for the user: koppi ask run <why> -- '<command>'")?;
-        // Never a right: the box can change the files of the project that a command uses.
+        // Never a right: the koppi can change the files of the project that a command uses.
         wait_for_yes(stream, all, name, rest)?;
         all.log.event("outside", json!({ "command": command }));
         return run_outside(Path::new(&all.project), command);
@@ -2521,7 +2555,7 @@ fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) 
     }
     asked.forget();
     match said {
-        // A right is for the whole box, a secret for one command.
+        // A right is for the whole koppi, a secret for one command.
         Some(true)
             if !["net", "repo", "mail", "web"].contains(&name)
                 && asked.used.swap(true, Ordering::Relaxed) =>
@@ -2618,9 +2652,9 @@ fn new_question(dir: &Path, text: &str) -> Result<u32> {
     Err("there are too many questions".into())
 }
 
-/// Inside a box: prints the secret when the user says yes.
+/// Inside a koppi: prints the secret when the user says yes.
 pub fn ask(words: &[&str]) -> Result<()> {
-    let mut stream = net::way_out().map_err(|_| "this is not in a box")?;
+    let mut stream = net::way_out().map_err(|_| "this is not in a koppi")?;
     let failed = |err: std::io::Error| err.to_string();
     stream
         .write_all(format!("{}\n", words.join(" ")).as_bytes())
@@ -2630,13 +2664,13 @@ pub fn ask(words: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Inside a box: until the user said yes. What comes next is the answer.
+/// Inside a koppi: until the user said yes. What comes next is the answer.
 pub fn wait(stream: &mut impl Read) -> Result<()> {
     let failed = |err: std::io::Error| err.to_string();
     let mut kind = [0];
     loop {
         if stream.read(&mut kind).map_err(failed)? == 0 {
-            return Err("the box has no answers any more".into());
+            return Err("the koppi has no answers any more".into());
         }
         match kind[0] {
             b'?' => {
@@ -2646,7 +2680,7 @@ pub fn wait(stream: &mut impl Read) -> Result<()> {
                     number.push(byte[0] as char);
                 }
                 eprintln!(
-                    "koppi: waiting for the user, outside of the box: koppi allow {number}. The question \
+                    "koppi: waiting for the user, outside of the koppi: koppi allow {number}. The question \
                      stays when this command ends: run it again to get the answer"
                 );
             }
@@ -2770,7 +2804,7 @@ pub fn answer_all() -> Result<()> {
 /// Outside: the user answers the question `number`. `always`: the directory gets the right.
 pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
     if Path::new(ASK).exists() {
-        return Err("only the user can answer, outside of the box".into());
+        return Err("only the user can answer, outside of the koppi".into());
     }
     let dir = questions()?;
     let number: u32 = number.parse().map_err(|_| "which number? See koppi asks")?;
@@ -2796,7 +2830,7 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
     Ok(())
 }
 
-/// Outside: the log of the newest box of the project of this directory, or of `project`.
+/// Outside: the log of the newest koppi of the project of this directory, or of `project`.
 pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     let project = match project {
         Some(path) => home()?.join("dev").join(path),
@@ -2810,7 +2844,7 @@ pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     let newest = fs::read_dir(&dir)
         .ok()
         .and_then(|all| all.flatten().map(|file| file.path()).max());
-    let newest = newest.ok_or("no box has run here")?;
+    let newest = newest.ok_or("no koppi has run here")?;
     eprintln!("{}", newest.display());
     let mut lines = BufReader::new(fs::File::open(&newest).map_err(|err| err.to_string())?);
     let mut line = String::new();
@@ -2831,11 +2865,14 @@ pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     }
 }
 
-/// The koppis that run: name, directory and age.
-pub fn running() -> Result<Vec<String>> {
-    let format = format!("--format={{{{.Names}}}}\t{{{{.Label \"{PROJECT}\"}}}}\t{{{{.Status}}}}");
+/// The koppis that run, as podman shows `format`. The label finds also those of an older version.
+fn containers(format: &str) -> Result<Vec<String>> {
     let out = Command::new("podman")
-        .args(["ps", "--filter=name=^koppi-box-", &format])
+        .args([
+            "ps",
+            &format!("--filter=label={PROJECT}"),
+            &format!("--format={format}"),
+        ])
         .output()
         .map_err(|err| format!("podman: {err}"))?;
     if !out.status.success() {
@@ -2848,38 +2885,30 @@ pub fn running() -> Result<Vec<String>> {
     Ok(text.lines().map(str::to_owned).collect())
 }
 
-/// The names of the boxes that run, one on a line.
-pub fn boxes() -> Result<()> {
-    let done = Command::new("podman")
-        .args([
-            "ps",
-            "--filter=name=^koppi-box-",
-            "--format={{.Names}}  {{.Status}}",
-        ])
-        .status();
-    done.map(|_| ()).map_err(|err| format!("podman: {err}"))
+/// The koppis that run: name, directory and age.
+pub fn running() -> Result<Vec<String>> {
+    let all = containers(&format!(
+        "{{{{.Names}}}}\t{{{{.Label \"{PROJECT}\"}}}}\t{{{{.Status}}}}"
+    ))?;
+    Ok(all
+        .iter()
+        .map(|line| line.strip_prefix("koppi-").unwrap_or(line).to_owned())
+        .collect())
 }
 
-/// Ends one box, or `all` of this home: another home can have the same podman.
+/// Ends one koppi, or `all` of this home: another home can have the same podman.
 pub fn stop(name: &str) -> Result<()> {
-    let filter = if name == "all" { "koppi-box-" } else { name };
-    if !filter.starts_with("koppi-box-") {
-        return Err("which koppi? See koppi list".into());
-    }
-    let out = Command::new("podman")
-        .args(["ps", "--filter=name=^koppi-box-", "--format={{.Names}}"])
-        .output()
-        .map_err(|err| format!("podman: {err}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let dir = questions()?;
-    let is_here = |each: &str| {
-        let own = each.trim_start_matches("koppi-box-");
-        dir.join(own).is_dir()
-    };
-    let boxes = text
-        .lines()
-        .filter(|each| *each == name || (name == "all" && is_here(each)));
-    let count = boxes.map(kill).count();
+    let mut count = 0;
+    for line in containers(&format!("{{{{.Names}}}}\t{{{{.Label \"{OWN}\"}}}}"))? {
+        let (container, own) = line.split_once('\t').unwrap_or((&line, ""));
+        let short = container.strip_prefix("koppi-").unwrap_or(container);
+        let is_here = !own.is_empty() && dir.join(own).is_dir();
+        if name == container || name == short || (name == "all" && is_here) {
+            kill(container);
+            count += 1;
+        }
+    }
     if count == 0 && name != "all" {
         return Err("this koppi does not run: see koppi list".into());
     }
@@ -2900,7 +2929,7 @@ fn add_right(home: &Path, project: &str, key: &str, value: &str) -> Result<()> {
     let (now, _, is_new) = seen(home, file)?;
     if is_new {
         return Err(format!(
-            "{} has changes that you did not see: start a new box of the project first",
+            "{} has changes that you did not see: start a new koppi of the project first",
             file.display()
         ));
     }
@@ -2942,7 +2971,7 @@ mod tests {
             Mount::new(Path::new("/home/me/dev/two"), "/home/me/dev/two", false),
         ];
         let args = podman(
-            "koppi-box-1",
+            "koppi-1",
             "x-dev-one",
             "/home/me/dev/one",
             Ids {
@@ -3125,7 +3154,7 @@ mod tests {
         let top = std::env::temp_dir().join(format!("koppi-home-{}", std::process::id()));
         fs::create_dir_all(top.join("me/.config/koppi")).unwrap();
         let home = fs::canonicalize(top.join("me")).unwrap();
-        let state = home.join(".local/state/koppi/box/home");
+        let state = home.join(".local/state/koppi/homes/home");
         let run = home.join(".local/state/koppi/run/x-1");
         let mounts = whole_home(&home, &state, &run).unwrap();
         let at = |path: &str| {
@@ -3307,7 +3336,7 @@ mod tests {
             run: dir.join("run"),
             project: "/home/me/dev/shop".into(),
             model: Vec::new(),
-            container: "koppi-box-1".into(),
+            container: "koppi-1".into(),
             log: Arc::new(log),
             has_trail: AtomicBool::new(false),
             is_codex: false,

@@ -1,5 +1,5 @@
-//! What a box did: one JSON line for each event, written outside, where the box cannot change it.
-//! A box that goes over a limit (`Stops`) is killed.
+//! What a koppi did: one JSON line for each event, written outside, where the koppi cannot change it.
+//! A koppi that goes over a limit (`Stops`) is killed.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -34,7 +34,7 @@ impl Default for Stops {
     }
 }
 
-/// Counts events, and says why the box has to stop.
+/// Counts events, and says why the koppi has to stop.
 #[derive(Debug, Default)]
 struct Counts {
     refused: VecDeque<Instant>,
@@ -204,7 +204,7 @@ pub fn show(line: &str) -> Option<String> {
             words.collect::<Vec<_>>().join("  ")
         }
     };
-    // The text of a box must not move the cursor of the user.
+    // The text of a koppi must not move the cursor of the user.
     let clean = |c: char| if c.is_control() { ' ' } else { c };
     let text: String = text.chars().map(clean).take(300).collect();
     Some(format!("{}  {:8} {text}", time.as_str()?, kind.as_str()?))
@@ -235,7 +235,7 @@ impl Log {
         })
     }
 
-    /// Whether the box may go on.
+    /// Whether the koppi may go on.
     pub fn event(&self, kind: &str, what: Value) -> bool {
         self.write(kind, &what);
         let why = match self.counts.lock() {
@@ -272,7 +272,7 @@ impl Log {
             .file
             .lock()
             .map(|mut file| file.write_all(format!("{line}\n").as_bytes()));
-        // No box without a log.
+        // No koppi without a log.
         if !matches!(done, Ok(Ok(()))) {
             (self.kill)();
         }

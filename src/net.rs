@@ -1,5 +1,5 @@
-//! The network of a box. It has none of its own: what it may reach goes through the socket of its
-//! questions, to the process outside (`boxed`).
+//! The network of a koppi. It has none of its own: what it may reach goes through the socket of its
+//! questions, to the process outside (`isolate`).
 
 use std::io::{Read, Write};
 use std::net::{
@@ -17,7 +17,7 @@ use crate::audit::{Answer, Log};
 use crate::git;
 use crate::http::{self, Body, Head};
 
-/// The port in the box of the proxy for HTTPS.
+/// The port in the koppi of the proxy for HTTPS.
 pub const PROXY: u16 = 3128;
 
 /// `host:port`, in small letters. No address of a user or a path is possible.
@@ -114,7 +114,7 @@ pub fn join(unix: UnixStream, tcp: TcpStream, sent: impl Fn(u64) + Send + 'stati
 }
 
 /// The connection to the model. The log gets what the model says and which tools it calls, from
-/// its answers: the box can write anything into its questions.
+/// its answers: the koppi can write anything into its questions.
 pub fn model(unix: UnixStream, tcp: TcpStream, log: &Arc<Log>) -> Option<()> {
     unix.set_read_timeout(None).ok()?;
     let _ = tcp.set_nodelay(true);
@@ -210,10 +210,10 @@ fn serve(listener: &TcpListener, client: impl Fn(TcpStream) -> Option<()> + Copy
     }
 }
 
-/// The way out of the box: its socket, or port 1 of vsock in a virtual machine, where the socket
+/// The way out of the koppi: its socket, or port 1 of vsock in a virtual machine, where the socket
 /// is only a file.
 pub fn way_out() -> std::io::Result<UnixStream> {
-    match UnixStream::connect(super::boxed::ASK) {
+    match UnixStream::connect(super::isolate::ASK) {
         Err(err) if Path::new("/dev/vsock").exists() => vsock().map_err(|_| err),
         other => other,
     }
@@ -265,10 +265,10 @@ fn proxy_client(mut tcp: TcpStream) -> Option<()> {
     let head = String::from_utf8_lossy(&head);
     let mut words = head.split_whitespace();
     let refused = |tcp: &mut TcpStream, why: &str| {
-        let body = format!("koppi box: {why}\n");
+        let body = format!("koppi: {why}\n");
         let size = body.len();
         let head =
-            "HTTP/1.1 403 Closed in this box\r\nConnection: close\r\nContent-Type: text/plain";
+            "HTTP/1.1 403 Closed in this koppi\r\nConnection: close\r\nContent-Type: text/plain";
         tcp.write_all(format!("{head}\r\nContent-Length: {size}\r\n\r\n{body}").as_bytes())
             .ok()
     };

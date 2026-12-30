@@ -1,4 +1,4 @@
-//! The images of the clipboard for a box. An agent takes a pasted image from `wl-paste` itself, and a box has no
+//! The images of the clipboard for a koppi. An agent takes a pasted image from `wl-paste` itself, and a koppi has no
 //! Wayland. Only images: the terminal pastes text without help, and copied text can be a password.
 
 use std::io::{Read, Write};
@@ -27,17 +27,17 @@ pub fn wanted(args: &[&str]) -> Result<String> {
             "-t" | "--type" => found = rest.next().copied(),
             word => match word.strip_prefix("--type=") {
                 Some(kind) => found = Some(kind),
-                None => return Err(format!("{word} is not possible in a box")),
+                None => return Err(format!("{word} is not possible in a koppi")),
             },
         }
     }
     found
         .filter(|kind| TYPES.contains(kind))
         .map(str::to_owned)
-        .ok_or_else(|| "a box gets only images: paste text with the terminal".into())
+        .ok_or_else(|| "a koppi gets only images: paste text with the terminal".into())
 }
 
-/// The types of `text` that a box may know of.
+/// The types of `text` that a koppi may know of.
 fn images(text: &str) -> String {
     let own = text.lines().filter(|line| TYPES.contains(line));
     own.map(|line| format!("{line}\n")).collect()
@@ -48,7 +48,7 @@ pub fn read(what: &str) -> Result<Vec<u8>> {
     let args = match what {
         "list" => vec!["--list-types"],
         kind if TYPES.contains(&kind) => vec!["--no-newline", "--type", kind],
-        _ => return Err("a box gets only images of the clipboard".into()),
+        _ => return Err("a koppi gets only images of the clipboard".into()),
     };
     // The program that has the image can hang.
     let mut child = Command::new("timeout")
@@ -84,11 +84,11 @@ pub fn read(what: &str) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Inside a box: `wl-paste`.
+/// Inside a koppi: `wl-paste`.
 pub fn paste(args: &[&str]) -> Result<()> {
     let line = format!("clipboard {}", wanted(args)?);
-    let mut stream = crate::net::outside(&line).ok_or("this is not in a box")?;
-    crate::boxed::wait(&mut stream)?;
+    let mut stream = crate::net::outside(&line).ok_or("this is not in a koppi")?;
+    crate::isolate::wait(&mut stream)?;
     let mut out = std::io::stdout().lock();
     std::io::copy(&mut stream, &mut out).map_err(|err| err.to_string())?;
     out.flush().map_err(|err| err.to_string())

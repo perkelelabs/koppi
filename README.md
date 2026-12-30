@@ -10,7 +10,7 @@ koppi list                    # the koppis that run
 koppi asks; koppi allow       # what they ask for
 ```
 
-[docs/box.md](docs/box.md) says what a koppi sees and how it asks, and [docs/image.md](docs/image.md)
+[docs/isolation.md](docs/isolation.md) says what a koppi sees and how it asks, and [docs/image.md](docs/image.md)
 how to add your own programs.
 
 # Machines
@@ -84,7 +84,7 @@ transport = ["koppi", "connect", "main"]
 - A swap ends all programs. Agents continue with their `--resume`. The old container stays as
   `koppi-<name>-old`, as a way back.
 - A koppi is not a wall. A program in it can do what you can do on the host. `koppi -- <command>` runs one, such as an
-  agent, that sees only its own project ([docs/box.md](docs/box.md)).
+  agent, that sees only its own project ([docs/isolation.md](docs/isolation.md)).
 - `ssh <your laptop>` works in a koppi through a connection that the laptop keeps open
   ([docs/way-home.md](docs/way-home.md)).
 

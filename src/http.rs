@@ -1,4 +1,4 @@
-//! As much of HTTP/1.1 as the connections of a box need. What it does not understand is an error,
+//! As much of HTTP/1.1 as the connections of a koppi need. What it does not understand is an error,
 //! because a connection that nobody can read would not be in the log.
 
 use std::io::{Read, Write};
