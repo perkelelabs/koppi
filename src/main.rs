@@ -7,6 +7,7 @@ mod entry;
 mod git;
 mod http;
 mod isolate;
+mod judge;
 mod net;
 mod plan;
 mod rights;
@@ -62,6 +63,11 @@ Usage:
   koppi asks                     the questions that wait
   koppi allow                    show each question and answer it
   koppi allow|deny <number>      answer one (allow --always: write it to koppi.toml)
+  koppi judge <question>         try the judge, which answers for you: 'net example.org' or
+                                 'run <why> -- <command>' (needs ~/.config/koppi/judge.md)
+  koppi notes [look]             what koppis lack, as the judge read in their logs (look: read the
+                                 newest log of this project now)
+  koppi notes done <n>|all       forget a note
   koppi log [<project>] [--follow]
                                  all that the newest koppi of a project did
   koppi image build              build the image of koppis, with your own layer in
@@ -158,6 +164,10 @@ fn run(words: &[&str]) -> Result<()> {
         ["rights"] => isolate::ask(&["rights"]),
         ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
         ["asks"] => isolate::asks(),
+        ["judge", rest @ ..] if !rest.is_empty() => isolate::try_judge(&rest.join(" ")),
+        ["notes"] => isolate::notes(None),
+        ["notes", "look"] => isolate::look(),
+        ["notes", "done", which] => isolate::notes(Some(which)),
         ["allow"] => isolate::answer_all(),
         ["allow", number] => isolate::say(number, true, false),
         ["allow", number, "--always"] => isolate::say(number, true, true),

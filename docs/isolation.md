@@ -186,6 +186,36 @@ koppi deny 1
 In [pytty](https://github.com/perkelelabs/pytty) the questions are cards in the conversation of the agent, in the browser and on
 the phone, and its bar shows and gives rights.
 
+### The judge
+
+With `~/.config/koppi/judge.md` a model answers first, and you get only what it leaves to you. The file is your policy in your own
+words, and a line `@~/path` names the guide that your agents read.
+
+```markdown
+@~/dev/agents/koppi.md
+
+- Building and installing my own projects is fine, also again and again.
+- Ask me before anything is published, released or deployed.
+```
+
+- It answers `net`, `repo` and `run`: yes, no with a reason for the agent, or ask the user. Passwords, logins, files, mail and
+  profiles of the browser are always yours, and so is a command that names the settings of koppi.
+- It sees the question, your policy and guide, `.git/config`, the last questions of the project, and the files of the project that
+  the command names. These go to the model. It runs outside as `claude` without tools (through `tokenhub` when that is there).
+- No answer in a minute, an unclear one, or a file that changed meanwhile: you get the question. So do you after 60 in one koppi.
+- **It is a model, and it can be wrong or be fooled.** It reads what a script says, not all that the script builds or starts, and a
+  yes to `run` is outside of the koppi, with your rights. Each answer is in the log as `judge`. Without the file there is no judge.
+- `koppi judge 'run <why> -- <command>'` shows what it would say, and runs nothing.
+
+When a koppi ends, it also reads the lines of the log that tell of questions, refusals and missing programs, and notes what koppis
+lack: a program, a right, a wrong guide, a bug, each with a fix. The next koppi says how many there are.
+
+```sh
+koppi notes               # what it found, and how often
+koppi notes look          # read the newest log of this project now
+koppi notes done 2        # or: all
+```
+
 ### For another program
 
 The command that `koppi` runs outside has `TYTTYY_CONTROL=<path>` in its environment, the Unix socket of this one koppi. It takes
@@ -226,6 +256,7 @@ koppi kill <koppi>|all
 | `connect`, `git`, `refused` | addresses and repositories |
 | `clipboard` | an image of the clipboard, or the list of its types, that the koppi got |
 | `copy` | the size of a text that the koppi put into the clipboard |
+| `judge` | what the judge said to a question, and why |
 | `question`, `secret` | what the koppi asked for and got. Not the secret itself |
 | `start`, `end`, `stopped` | |
 

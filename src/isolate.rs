@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::audit::{self, Log, Stops};
 use crate::http::Head;
 use crate::rights::{self, Rights};
-use crate::{clipboard, entry, git, net, tools};
+use crate::{clipboard, entry, git, judge, net, tools};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -461,6 +461,9 @@ pub fn run(words: &[&str]) -> Result<()> {
         make_config(own)?;
     }
     review(&home, &configs)?;
+    if let Some(hint) = judge::hint(&home).filter(|_| std::io::stderr().is_terminal()) {
+        eprintln!("{hint}");
+    }
     let mut rights = rights_of(&home, &project_text)?;
     if let Some(vm) = wants {
         rights.vm = Some(vm);
@@ -1783,6 +1786,8 @@ struct Outside {
     tools: AtomicU32,
     /// What the user gave to this koppi only.
     extra: Mutex<Rights>,
+    /// How many questions the judge got.
+    judged: AtomicU32,
     /// The questions that wait for the user, or for one that takes the answer.
     asked: Mutex<HashMap<String, Arc<Asked>>>,
 }
@@ -1851,6 +1856,7 @@ pub fn answers(
         is_codex: std::env::var_os("CODEX_HOME").is_some(),
         has_browser: AtomicBool::new(false),
         tools: AtomicU32::new(0),
+        judged: AtomicU32::new(0),
         extra: Mutex::default(),
         asked: Mutex::default(),
     });
@@ -1913,6 +1919,8 @@ pub fn answers(
     }
     all.log.event("end", json!({}));
     let _ = fs::remove_dir_all(&all.run);
+    // Nobody waits any more, and a review that fails is only one less.
+    let _ = judge::learn(&home, project, Path::new(log));
     Ok(())
 }
 
@@ -2551,24 +2559,97 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     Ok(out.stdout)
 }
 
+/// What the judge says, for what a model may decide.
+fn judged(
+    stream: &mut UnixStream,
+    all: &Outside,
+    name: &str,
+    rest: &str,
+) -> Option<judge::Verdict> {
+    if !["net", "repo", "run"].contains(&name) {
+        return None;
+    }
+    if all.judged.fetch_add(1, Ordering::Relaxed) >= judge::MOST {
+        return None;
+    }
+    let home = home().ok()?;
+    let logs = home
+        .join(".local/state/koppi/log")
+        .join(claude_name(&all.project));
+    let history = judge::history(&logs);
+    // Also tells whether the one that asked is still there.
+    let goes_on = || stream.write_all(b".").is_ok();
+    judge::judge(&home, &all.project, &history, name, rest, goes_on)
+}
+
+/// Outside, to try it: what the judge would say of a question of this project.
+pub fn try_judge(text: &str) -> Result<()> {
+    let project = std::env::current_dir().map_err(|err| err.to_string())?;
+    let (name, rest) = question(text).ok_or("this is no question")?;
+    let said = judge::judge(
+        &home()?,
+        &project.to_string_lossy(),
+        &[],
+        name,
+        rest,
+        || true,
+    )
+    .ok_or("there is no judge: make ~/.config/koppi/judge.md")?;
+    let (said, why) = said.parts();
+    println!("{said}: {why}");
+    Ok(())
+}
+
+/// Outside: reads the newest log of this project now, and not only at the end of the koppi.
+pub fn look() -> Result<()> {
+    let project = std::env::current_dir().map_err(|err| err.to_string())?;
+    let home = home()?;
+    judge::learn(&home, &project.to_string_lossy(), &newest_log(&project)?)?;
+    judge::notes(&home, None)
+}
+
+/// Outside: what koppis lack.
+pub fn notes(done: Option<&str>) -> Result<()> {
+    judge::notes(&home()?, done)
+}
+
 /// Until the user said yes. The question stays when the one that asked is gone, such as after a `timeout`:
 /// the next one that asks for the same gets the answer.
 fn wait_for_yes(stream: &mut UnixStream, all: &Outside, name: &str, rest: &str) -> Result<()> {
     // A mail or a change of the calendar is done by the one that asks: without it there is nothing to allow.
     let is_kept = name != "do";
     let text = format!("{name} {rest}");
+    let waits = all
+        .asked
+        .lock()
+        .map_err(|_| "the questions are broken")?
+        .get(&text)
+        .is_some_and(|asked| !asked.is_old());
+    let mut note = String::new();
+    if !waits && let Some(verdict) = judged(stream, all, name, rest) {
+        let (said, why) = verdict.parts();
+        all.log.event(
+            "judge",
+            json!({ "what": text, "verdict": said, "why": why }),
+        );
+        match verdict {
+            judge::Verdict::Allow(_) => return Ok(()),
+            judge::Verdict::Deny(why) => return Err(format!("the judge of koppi said no: {why}")),
+            judge::Verdict::Ask(why) => note = why,
+        }
+    }
     let asked = if is_kept {
         let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
         match questions.get(&text).filter(|asked| !asked.is_old()) {
             Some(asked) => asked.clone(),
             None => {
-                let asked = Arc::new(Asked::new(all, &text)?);
+                let asked = Arc::new(Asked::new(all, &text, &note)?);
                 questions.insert(text.clone(), asked.clone());
                 asked
             }
         }
     } else {
-        Arc::new(Asked::new(all, &text)?)
+        Arc::new(Asked::new(all, &text, &note)?)
     };
     let mut said = asked.said();
     if said.is_none() {
@@ -2623,8 +2704,8 @@ struct Asked {
 }
 
 impl Asked {
-    fn new(all: &Outside, text: &str) -> Result<Self> {
-        let text = format!("{text}\n{}\n{}\n", all.project, all.container);
+    fn new(all: &Outside, text: &str, note: &str) -> Result<Self> {
+        let text = format!("{text}\n{}\n{}\n{note}\n", all.project, all.container);
         Ok(Self {
             number: new_question(&all.dir, &text)?,
             dir: all.dir.clone(),
@@ -2789,7 +2870,9 @@ fn explain(text: &str) -> String {
         "do" => rest.to_owned(),
         _ => format!("{name} {rest}"),
     };
-    format!("{project} wants to {}", what.trim())
+    let note = text.lines().nth(3).filter(|note| !note.is_empty());
+    let note = note.map_or(String::new(), |note| format!("\n\n  Judge {note}"));
+    format!("{project} wants to {}{note}", what.trim())
 }
 
 /// `why -- command`
@@ -2917,6 +3000,16 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
     Ok(())
 }
 
+fn newest_log(project: &Path) -> Result<PathBuf> {
+    let dir = home()?
+        .join(".local/state/koppi/log")
+        .join(claude_name(&project.to_string_lossy()));
+    fs::read_dir(&dir)
+        .ok()
+        .and_then(|all| all.flatten().map(|file| file.path()).max())
+        .ok_or_else(|| "no koppi has run here".into())
+}
+
 /// Outside: the log of the newest koppi of the project of this directory, or of `project`.
 pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     let project = match project {
@@ -2925,13 +3018,7 @@ pub fn log(project: Option<&str>, follow: bool) -> Result<()> {
     };
     let project =
         fs::canonicalize(&project).map_err(|err| format!("{}: {err}", project.display()))?;
-    let dir = home()?
-        .join(".local/state/koppi/log")
-        .join(claude_name(&project.to_string_lossy()));
-    let newest = fs::read_dir(&dir)
-        .ok()
-        .and_then(|all| all.flatten().map(|file| file.path()).max());
-    let newest = newest.ok_or("no koppi has run here")?;
+    let newest = newest_log(&project)?;
     eprintln!("{}", newest.display());
     let mut lines = BufReader::new(fs::File::open(&newest).map_err(|err| err.to_string())?);
     let mut line = String::new();
@@ -3489,6 +3576,7 @@ mod tests {
             is_codex: false,
             has_browser: AtomicBool::new(false),
             tools: AtomicU32::new(0),
+            judged: AtomicU32::new(0),
             extra: Mutex::default(),
             asked: Mutex::default(),
         })
