@@ -152,6 +152,7 @@ fn run(words: &[&str]) -> Result<()> {
             isolate::use_tool(program, args).map(|code| std::process::exit(code))
         }
         ["clipboard", args @ ..] => clipboard::paste(args),
+        ["copy", args @ ..] => clipboard::copy(args),
         ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
         ["asks"] => isolate::asks(),
         ["allow"] => isolate::answer_all(),

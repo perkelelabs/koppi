@@ -27,6 +27,8 @@ type Result<T> = std::result::Result<T, String>;
 pub const ASK: &str = "/run/koppi/ask";
 /// What a project may have: in its directory, and in those above it. The koppi sees it and cannot change it.
 const CONFIG: &str = "koppi.toml";
+/// Below the home: for all koppis of this computer. Not in ~/dev, which other computers can share.
+const OWN_CONFIG: &str = ".config/koppi/koppi.toml";
 /// The files that the user said yes to. No koppi sees this.
 const APPROVED: &str = ".local/state/koppi/approved";
 /// The programs of a koppi that stand in for those outside.
@@ -53,8 +55,9 @@ exec koppi ask token "$which"
 "#;
 /// `mailbox` and `web3` run outside: see `tools`.
 const BROKER: &str = "#!/bin/sh\nexec koppi tool \"${0##*/}\" \"$@\"\n";
-/// The images of the clipboard: see `clipboard`.
+/// The images of the clipboard, and text into it: see `clipboard`.
 const WL_PASTE: &str = "#!/bin/sh\nexec koppi clipboard \"$@\"\n";
+const WL_COPY: &str = "#!/bin/sh\nexec koppi copy \"$@\"\n";
 const AGENTLEMAN: &str = r#"#!/bin/sh
 [ "$1" = launch ] && { shift 2; exec "$@"; }
 exec koppi tool agentleman "$@"
@@ -552,6 +555,7 @@ fn start(
         ("mailbox", BROKER),
         ("web3", BROKER),
         ("wl-paste", WL_PASTE),
+        ("wl-copy", WL_COPY),
         ("agentleman", AGENTLEMAN),
     ] {
         let file = tools.join(name);
@@ -1574,13 +1578,14 @@ pub fn ports(model: &str) -> Result<()> {
     }
 }
 
-/// The files that count for a project: the one of ~/dev first, its own last.
+/// The files that count for a project: the one of the computer first, then that of ~/dev, its own last.
 fn configs(home: &Path, project: &str) -> Vec<PathBuf> {
+    let mut all = vec![home.join(OWN_CONFIG)];
     let Some(inside) = below_dev(home, project) else {
-        return Vec::new();
+        return all;
     };
     let mut dir = home.join("dev");
-    let mut all = vec![dir.join(CONFIG)];
+    all.push(dir.join(CONFIG));
     for part in Path::new(&inside).components() {
         dir.push(part);
         all.push(dir.join(CONFIG));
@@ -1948,6 +1953,16 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             // An agent also looks when there is none: this is no try to get out.
             Err(why) => no(stream, why),
         },
+        ("copy", size) => match copy(&mut stream, all, size) {
+            Ok(size) => {
+                all.log.event("copy", json!({ "size": size }));
+                stream.write_all(b"y").ok()
+            }
+            Err(why) => {
+                all.log.event("refused", json!({ "copy": why }));
+                no(stream, why)
+            }
+        },
         ("connect", name) => match reach(all, name) {
             Ok(tcp) => {
                 all.log.event("connect", json!({ "to": name }));
@@ -1976,6 +1991,23 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             }
         }
     }
+}
+
+/// Text of the koppi for the clipboard. The first yes says that the text may come.
+fn copy(stream: &mut UnixStream, all: &Outside, size: &str) -> Result<usize> {
+    if all.rights()?.clipboard != Some(true) {
+        return Err(format!(
+            "the clipboard is closed. The user can open it with clipboard = true in {CONFIG}"
+        ));
+    }
+    let size = clipboard::size(size)?;
+    stream.write_all(b"y").map_err(|err| err.to_string())?;
+    let mut data = vec![0; size];
+    stream
+        .read_exact(&mut data)
+        .map_err(|err| format!("the text did not come: {err}"))?;
+    clipboard::write(&data)?;
+    Ok(size)
 }
 
 /// `mailbox` or `web3` for the koppi.
@@ -2957,10 +2989,10 @@ fn add_right(home: &Path, project: &str, key: &str, value: &str) -> Result<()> {
             "~/dev/{CONFIG} is for all projects: write it there yourself, or allow this without --always"
         ));
     }
+    // Without a project, the last file is the one of the computer.
+    below_dev(home, project).ok_or("only a project in ~/dev can have rights")?;
     let files = configs(home, project);
-    let file = files
-        .last()
-        .ok_or("only a project in ~/dev can have rights")?;
+    let file = files.last().ok_or("there is no file for this")?;
     let (now, _, is_new) = seen(home, file)?;
     if is_new {
         return Err(format!(
@@ -3312,7 +3344,8 @@ mod tests {
         let project = project.to_string_lossy().into_owned();
         let files = configs(&home, &project);
         let own = files.last().unwrap();
-        assert_eq!((files.len(), own), (3, &Path::new(&project).join(CONFIG)));
+        assert_eq!((files.len(), own), (4, &Path::new(&project).join(CONFIG)));
+        assert_eq!(files[0], home.join(OWN_CONFIG));
         make_config(own).unwrap();
         let rights = || rights_of(&home, &project).unwrap();
         assert_eq!(rights(), Rights::default());
@@ -3329,7 +3362,17 @@ mod tests {
             Rights::default()
         );
         // One that closes and is gone still closes.
-        approve(&home, &files[1], "internet = false\n").unwrap();
+        approve(&home, &files[2], "internet = false\n").unwrap();
+        // The file of the computer opens the clipboard for all projects, after a yes.
+        fs::create_dir_all(files[0].parent().unwrap()).unwrap();
+        write_config(&files[0], "clipboard = true\n").unwrap();
+        assert_eq!(rights().clipboard, None);
+        approve(&home, &files[0], "clipboard = true\n").unwrap();
+        assert_eq!(rights().clipboard, Some(true));
+        // So it does for a koppi of the home, which cannot write a right there.
+        let top = home.to_string_lossy();
+        assert_eq!(rights_of(&home, &top).unwrap().clipboard, Some(true));
+        assert!(add_right(&home, &top, "pass", "a").is_err());
         write_config(own, "internet = true\n").unwrap();
         assert_eq!(rights().internet, Some(false));
         approve(&home, own, "internet = true\n").unwrap();

@@ -30,6 +30,7 @@ The rest of this text is about a project. [The image](image.md) is the same for 
 | `podman` | an own one, with the network of the koppi |
 | `mailbox`, `web3` | what `koppi.toml` names, see below |
 | The images of the clipboard, with `wl-paste` | yes, to paste a screenshot. No text |
+| Text into the clipboard, with `wl-copy` | with `clipboard = true` in `koppi.toml` |
 | `git` with the GitHub repository of the project | yes, without a login in the koppi |
 | The web (443 and 80) | yes |
 | All else: other ports, the home network, the tailnet, `pass`, tokens, SSH, the podman of the computer, other sessions | no |
@@ -50,15 +51,17 @@ mail = ["me@example.org"]                   # reads this account with mailbox; "
 browser = ["none", "me@example.org"]        # web3: a browser without logins, or this profile
 hosts = ["example.org:8443"]                # besides the web
 internet = false                            # closes the web: only the hosts are open
+clipboard = true                            # puts text into the clipboard with wl-copy
 vm = true                                   # a virtual machine, see below
 ```
 
+- `~/.config/koppi/koppi.toml` counts for all koppis of this computer, also those of `~/dev` and the home.
 - A file in a directory above counts too, such as `~/dev/company/koppi.toml` for all projects in `~/dev/company`. The lists
-  add up. For `internet` and `vm` the nearest file wins.
+  add up. For `internet`, `clipboard` and `vm` the nearest file wins.
 - The koppi sees the file and cannot change it.
 - A file that koppi did not write counts only after you saw it, such as one that came with a repository or that you changed by
-  hand: the next `koppi` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false` and
-  `vm = true` work at once. What you said yes to is in `~/.local/state/koppi/approved`.
+  hand: the next `koppi` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false`,
+  `clipboard = false` and `vm = true` work at once. What you said yes to is in `~/.local/state/koppi/approved`.
 - "Always" as the answer to a question writes the line, without another question.
 - git does not show the file: koppi adds it to `.git/info/exclude`. It can have names of secrets, so think before you add it with
   `git add -f`. A `git pull` that changes it works only outside of the koppi.
@@ -108,6 +111,11 @@ answer: no path of the koppi is used outside.
 The terminal pastes text into a koppi by itself. An image is another thing: the agent takes it from the clipboard with `wl-paste`,
 which in a koppi is a request to the one outside. It gives only images, never text, which could be a copied password. A program in
 the koppi can ask at any time, not only when the user pastes, so each image that a koppi gets is in the log as `clipboard`.
+
+With `clipboard = true` the koppi can also put text into the clipboard: `wl-copy some words`, or `wl-copy < file`. To have it in
+all koppis of a computer, write the line to `~/.config/koppi/koppi.toml`; a project closes it with `clipboard = false`. The koppi can
+do this at any time and what was in the clipboard is gone, so look at what you paste into a shell. It is only plain text of up to 1 MB, without
+control characters, which could end a paste in a terminal and type the rest. The log has the size as `copy`, not the text.
 
 ## Podman
 
@@ -209,6 +217,7 @@ koppi kill <koppi>|all
 | `said`, `call` | what the model says and which tools it calls, from its own answers |
 | `connect`, `git`, `refused` | addresses and repositories |
 | `clipboard` | an image of the clipboard, or the list of its types, that the koppi got |
+| `copy` | the size of a text that the koppi put into the clipboard |
 | `question`, `secret` | what the koppi asked for and got. Not the secret itself |
 | `start`, `end`, `stopped` | |
 

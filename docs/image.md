@@ -23,7 +23,7 @@ RUN /usr/local/lib/koppi/fetch /tmp/pins agy /tmp/agy.tar.gz && ...
 ```
 
 - Programs go to `/usr/local/bin`. `~/.local/bin` in a koppi leads there, because hooks and settings often name that path.
-- `pass`, `tokenhub`, `mailbox`, `web3`, `agentleman` and `wl-paste` need not be in it: koppi brings its own, which ask outside.
+- `pass`, `tokenhub`, `mailbox`, `web3`, `agentleman`, `wl-paste` and `wl-copy` need not be in it: koppi brings its own, which ask outside.
 - A download that no package source signs goes into a `pins` file with a version and a checksum. `fetch` checks it, and
   `image/update-pins <file>` writes the newest versions.
 - An executable file `prepare` runs on your computer before each build, to make what git does not have.

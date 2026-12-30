@@ -11,6 +11,7 @@
 //! repos = ["me/shop-docs"]                 # of GitHub, besides its own
 //! mail = ["me@example.org"]                # accounts to read. "*" is all
 //! browser = ["me@example.org"]             # profiles of web3. "none" is one without logins
+//! clipboard = true                         # puts text into the clipboard of the computer
 //! vm = true                                # a virtual machine, not only a container
 //! ```
 
@@ -39,6 +40,7 @@ pub const TEMPLATE: &str = "\
 # read = [\"~/dev/other-project\"]
 # write = [\"~/dev/other-project\"]
 # internet = false
+# clipboard = true
 # vm = true
 ";
 
@@ -59,6 +61,8 @@ pub struct Rights {
     pub file: Vec<String>,
     /// The nearest file that says it counts.
     pub internet: Option<bool>,
+    /// Puts text into the clipboard. Its images are there to paste without this.
+    pub clipboard: Option<bool>,
     pub vm: Option<bool>,
 }
 
@@ -68,8 +72,11 @@ impl Rights {
         let mut rights = Self::default();
         for entry in entries(text)? {
             match entry.value {
-                Value::Switch(on) if entry.key == "vm" => rights.vm = Some(on),
-                Value::Switch(on) => rights.internet = Some(on),
+                Value::Switch(on) => match entry.key {
+                    "vm" => rights.vm = Some(on),
+                    "clipboard" => rights.clipboard = Some(on),
+                    _ => rights.internet = Some(on),
+                },
                 Value::List(values) => {
                     let list = rights.list(entry.key).ok_or("this is no list")?;
                     list.extend(values.iter().map(|value| inside(entry.key, value)));
@@ -87,6 +94,7 @@ impl Rights {
             }
         }
         self.internet = more.internet.or(self.internet);
+        self.clipboard = more.clipboard.or(self.clipboard);
         self.vm = more.vm.or(self.vm);
         self
     }
@@ -95,6 +103,7 @@ impl Rights {
     pub fn tight(&self) -> Self {
         Self {
             internet: self.internet.filter(|on| !on),
+            clipboard: self.clipboard.filter(|on| !on),
             vm: self.vm.filter(|on| *on),
             ..Self::default()
         }
@@ -283,19 +292,23 @@ fn entries(text: &str) -> Result<Vec<Entry>, String> {
         let list = LISTS.into_iter().find(|(own, _)| *own == name);
         let (key, value) = match (list, name) {
             (Some((_, key)), _) => (key, Value::List(values(key, &value).map_err(wrong)?)),
-            (None, "internet" | "vm") => {
+            (None, "internet" | "clipboard" | "vm") => {
                 let on = match value.as_str() {
                     "true" => true,
                     "false" => false,
                     _ => return Err(wrong(format!("{name} is true or false"))),
                 };
-                let key = if name == "vm" { "vm" } else { "internet" };
+                let key = match name {
+                    "vm" => "vm",
+                    "clipboard" => "clipboard",
+                    _ => "internet",
+                };
                 (key, Value::Switch(on))
             }
             _ => {
                 let names = LISTS.map(|(name, _)| name).join(", ");
                 return Err(wrong(format!(
-                    "{name:?} is not one of internet, vm, {names}"
+                    "{name:?} is not one of internet, clipboard, vm, {names}"
                 )));
             }
         };
@@ -399,6 +412,22 @@ internet = false
         let tight = far.and(&near.tight());
         assert_eq!((tight.internet, tight.vm), (Some(false), Some(true)));
         assert_eq!(tight.pass, ["a"]);
+    }
+
+    #[test]
+    fn the_clipboard_is_closed_unless_it_is_opened() {
+        assert_eq!(Rights::default().clipboard, None);
+        let open = Rights::of("clipboard = true").unwrap();
+        let closed = Rights::of("clipboard = false").unwrap();
+        assert_eq!(
+            open.clone().and(&Rights::default()).clipboard,
+            Some(true),
+            "a file above counts"
+        );
+        assert_eq!(open.clone().and(&closed).clipboard, Some(false));
+        // Before the user approved the file, it can only close.
+        assert_eq!(open.tight().clipboard, None);
+        assert_eq!(open.and(&closed.tight()).clipboard, Some(false));
     }
 
     #[test]
