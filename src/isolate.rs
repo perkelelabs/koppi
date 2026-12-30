@@ -2733,6 +2733,30 @@ fn judged(
     judge::judge(&home, &all.project, &shared, &history, name, rest, goes_on)
 }
 
+/// Outside: the newest answers of the judge in all projects, the last one at the end.
+pub fn judge_said(most: usize) -> Result<()> {
+    if Path::new(ASK).exists() {
+        return Err("the answers are outside of the koppi".into());
+    }
+    let home = home()?;
+    let logs = home.join(".local/state/koppi/log");
+    let inside = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut all = Vec::new();
+    for file in inside(&logs).flat_map(|project| inside(&project.path())) {
+        let text = fs::read(file.path()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        all.extend(audit::answers(&text, |project| place(&home, project)));
+    }
+    all.sort();
+    if all.is_empty() {
+        println!("the judge has not answered anything yet");
+    }
+    for (_, text) in &all[all.len().saturating_sub(most)..] {
+        println!("{text}");
+    }
+    Ok(())
+}
+
 /// Outside, to try it: what the judge would say of a question of this project.
 pub fn try_judge(text: &str) -> Result<()> {
     let project = std::env::current_dir().map_err(|err| err.to_string())?;
@@ -2853,6 +2877,13 @@ fn wait_for_yes(
         }
     }
     asked.forget();
+    let answer = match said {
+        Some(true) => "yes",
+        _ if asked.start.elapsed() > PATIENCE => "nobody",
+        _ => "no",
+    };
+    all.log
+        .event("answer", json!({ "what": text, "said": answer }));
     match said {
         // A right is for the whole koppi, a secret for one command.
         Some(true)

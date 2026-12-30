@@ -64,6 +64,7 @@ Usage:
   koppi allow                    show each question and answer it
   koppi allow|deny <number>      answer one (allow --always: write it to koppi.toml)
   koppi rights [drop <number>]   what koppis of this directory have for good, or take one back
+  koppi judge [all]              what the judge allowed, denied and left to you, in all projects
   koppi judge <question>         try the judge, which answers for you: 'net example.org' or
                                  'run <why> -- <command>' (needs ~/.config/koppi/judge.md)
   koppi notes [look]             what koppis lack, as the judge read in their logs (look: read the
@@ -169,6 +170,8 @@ fn run(words: &[&str]) -> Result<()> {
         ["rights", "drop", number] => isolate::lasting_rights(Some(number)),
         ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
         ["asks"] => isolate::asks(),
+        ["judge"] => isolate::judge_said(10),
+        ["judge", "all"] => isolate::judge_said(usize::MAX),
         ["judge", rest @ ..] if !rest.is_empty() => isolate::try_judge(&rest.join(" ")),
         ["notes"] => isolate::notes(None),
         ["notes", "look"] => isolate::look(),

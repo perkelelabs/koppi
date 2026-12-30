@@ -229,6 +229,8 @@ words, and a line `@~/path` names the guide that your agents read.
 - No answer of any model, an unclear one, or a file that changed meanwhile: you get the question. So do you after 60 in one koppi.
 - **It is a model, and it can be wrong or be fooled.** It reads what a script says, not all that the script builds or starts, and a
   yes to `run` is outside of the koppi, with your rights. Each answer is in the log as `judge`. Without the file there is no judge.
+- `koppi judge` shows its last ten answers in all projects, with the reasons and what you said to those that it left to you.
+  `koppi judge all` shows all of them.
 - `koppi judge 'run <why> -- <command>'` shows what it would say, and runs nothing.
 
 When a koppi ends, it also reads the lines of the log that tell of questions, refusals and missing programs, and notes what koppis

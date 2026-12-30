@@ -210,6 +210,104 @@ pub fn show(line: &str) -> Option<String> {
     Some(format!("{}  {:8} {text}", time.as_str()?, kind.as_str()?))
 }
 
+/// The seconds of `2026-12-26T04:43:30Z`.
+fn seconds(time: &str) -> Option<i64> {
+    let mut parts = time.split(|c: char| !c.is_ascii_digit());
+    let mut next = || parts.next()?.parse::<i64>().ok();
+    let (year, month, day) = (next()?, next()?, next()?);
+    let (hour, minute, second) = (next()?, next()?, next()?);
+    // As years that begin in March, like `time`.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    Some((days - 719_468) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// A time of the log on the clock of the user: `30.12. 17:50`.
+fn local(time: &str) -> Option<String> {
+    let seconds = seconds(time)?;
+    // SAFETY: all zero is a valid `tm`, and both pointers are to values that live here.
+    let clock = unsafe {
+        let mut clock: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const seconds, &raw mut clock).is_null() {
+            return None;
+        }
+        clock
+    };
+    let (day, month) = (clock.tm_mday, clock.tm_mon + 1);
+    Some(format!(
+        "{day}.{month}. {:02}:{:02}",
+        clock.tm_hour, clock.tm_min
+    ))
+}
+
+/// The answers of the judge in one log, for the user: when, and in words. `short` is for the name of a project.
+pub fn answers(log: &str, short: impl Fn(&str) -> String) -> Vec<(String, String)> {
+    let is_one = |line: &&str| {
+        ["start", "judge", "answer"]
+            .iter()
+            .any(|kind| line.contains(kind))
+    };
+    let all: Vec<Value> = log
+        .lines()
+        .filter(is_one)
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let clean = |value: &Value| -> String {
+        let text = value.as_str().unwrap_or_default().chars();
+        text.map(|c| if c.is_control() { ' ' } else { c }).collect()
+    };
+    let start = all.iter().find(|each| each["event"] == "start");
+    let project = start.map_or(String::new(), |start| short(&clean(&start["project"])));
+    let mut out = Vec::new();
+    for (index, each) in all
+        .iter()
+        .enumerate()
+        .filter(|(_, each)| each["event"] == "judge")
+    {
+        // Until the same comes again, an answer of the user belongs to this one.
+        let answer = all[index + 1..]
+            .iter()
+            .filter(|other| other["what"] == each["what"])
+            .find(|other| other["event"] == "judge" || other["event"] == "answer")
+            .filter(|other| other["event"] == "answer");
+        let verdict = match each["verdict"].as_str() {
+            Some("allow") => "ALLOWED",
+            Some("deny") => "DENIED",
+            _ => match answer.and_then(|answer| answer["said"].as_str()) {
+                Some("yes") => "ASKED YOU, you said yes",
+                Some("no") => "ASKED YOU, you said no",
+                Some(_) => "ASKED YOU, nobody answered",
+                None => "ASKED YOU",
+            },
+        };
+        let what = clean(&each["what"]);
+        let (kind, rest) = what.split_once(' ').unwrap_or((&what, ""));
+        let (what, wanted) = match (kind, rest.split_once(" -- ")) {
+            ("run", Some((why, command))) => (format!("run {command}"), why),
+            ("net", _) => (format!("reach {rest}"), ""),
+            ("repo", _) => (format!("read and change the GitHub repository {rest}"), ""),
+            _ => (what.clone(), ""),
+        };
+        let time = clean(&each["time"]);
+        let when = local(&time).unwrap_or_else(|| time.clone());
+        let mut text = format!("{when}  {verdict}\n  {project}\n  {what}\n");
+        if !wanted.is_empty() {
+            text += &format!("  Agent: {wanted}\n");
+        }
+        text += &format!(
+            "  Judge: {} ({})\n",
+            clean(&each["why"]),
+            clean(&each["by"])
+        );
+        out.push((time, text));
+    }
+    out
+}
+
 // --- the log ---
 
 pub struct Log {
@@ -338,5 +436,28 @@ mod tests {
         assert_eq!(time(0), "1970-01-01T00:00:00Z");
         assert_eq!(time(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(time(1_798_260_210), "2026-12-26T04:43:30Z");
+    }
+
+    #[test]
+    fn the_answers_of_the_judge_are_in_words() {
+        for at in [0, 951_782_399, 951_782_400, 1_798_645_859, 1_830_297_599] {
+            assert_eq!(seconds(&time(at)), Some(at.cast_signed()), "{at}");
+        }
+        let log = r#"{"time":"2026-12-30T15:00:00Z","event":"start","project":"/home/me/dev/shop"}
+{"time":"2026-12-30T15:50:59Z","event":"judge","by":"codex","verdict":"allow","what":"run install it -- ./build.sh install","why":"It is \u001b[2Kfine."}
+{"time":"2026-12-30T15:51:00Z","event":"exec","args":["grep","judge"]}
+{"time":"2026-12-30T15:52:00Z","event":"judge","by":"agy","verdict":"ask","what":"repo me/a","why":"Unclear."}
+{"time":"2026-12-30T15:53:00Z","event":"answer","what":"repo me/a","said":"no"}
+{"time":"2026-12-30T15:54:00Z","event":"judge","by":"agy","verdict":"ask","what":"repo me/a","why":"Unclear."}"#;
+        let all = answers(log, |name| name.replace("/home/me", "~"));
+        assert_eq!(all.len(), 3);
+        assert!(all[0].1.ends_with(
+            "  ALLOWED\n  ~/dev/shop\n  run ./build.sh install\n  Agent: install it\n  Judge: It is  [2Kfine. (codex)\n"
+        ));
+        assert!(all[1].1.contains("ASKED YOU, you said no\n"));
+        assert!(
+            all[2].1.contains("ASKED YOU\n"),
+            "that answer was for the one before"
+        );
     }
 }
