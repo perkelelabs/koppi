@@ -279,6 +279,7 @@ pub fn answers(log: &str, short: impl Fn(&str) -> String) -> Vec<(String, String
             Some("deny") => "DENIED",
             _ => match answer.and_then(|answer| answer["said"].as_str()) {
                 Some("yes") => "ASKED YOU, you said yes",
+                Some("session") => "ASKED YOU, you said yes until that koppi ends",
                 Some("no") => "ASKED YOU, you said no",
                 Some(_) => "ASKED YOU, nobody answered",
                 None => "ASKED YOU",

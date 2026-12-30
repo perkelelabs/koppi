@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use isolate::Answer;
 use plan::{Build, LOCAL, Registry, Session, User, args, container, on_host};
 
 macro_rules! base {
@@ -62,7 +63,8 @@ Usage:
   koppi kill <koppi>|all         end one
   koppi asks                     the questions that wait
   koppi allow                    show each question and answer it
-  koppi allow|deny <number>      answer one (allow --always: write it to koppi.toml)
+  koppi allow|deny <number>      answer one (allow --session: until that koppi ends;
+                                 allow --always: write it to koppi.toml)
   koppi rights [drop <number>]   what koppis of this directory have for good, or take one back
   koppi judge [all]              what the judge allowed, denied and left to you, in all projects
   koppi judge <question>         try the judge, which answers for you: 'net example.org' or
@@ -81,6 +83,7 @@ In a koppi:
                                  Say why: <which> -- <why>, and for a command run <why> -- '<command>'
   koppi ask --always <...>       the same, and propose to allow it for good: the user says so with one
                                  key. Also read|write <project> and clipboard
+  koppi ask --session <...>      the same, and propose to allow it until this koppi ends
   koppi rights                   what this koppi may use without a question
 
 A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
@@ -177,9 +180,10 @@ fn run(words: &[&str]) -> Result<()> {
         ["notes", "look"] => isolate::look(),
         ["notes", "done", which] => isolate::notes(Some(which)),
         ["allow"] => isolate::answer_all(),
-        ["allow", number] => isolate::say(number, true, false),
-        ["allow", number, "--always"] => isolate::say(number, true, true),
-        ["deny", number] => isolate::say(number, false, false),
+        ["allow", number] => isolate::say(number, Answer::Once),
+        ["allow", number, "--session"] => isolate::say(number, Answer::Session),
+        ["allow", number, "--always"] => isolate::say(number, Answer::Always),
+        ["deny", number] => isolate::say(number, Answer::No),
         ["diff", name] => {
             let text = output(&host_of(name)?, &plan::diff(name))?;
             for line in plan::readable_diff(&text) {

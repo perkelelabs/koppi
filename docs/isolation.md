@@ -169,6 +169,7 @@ koppi ask file /home/me/.config/shop/key
 koppi ask run install the new version -- './sign.sh && xdg-open out.xpi'
 koppi ask repo me/other -- to push the fix of the parser
 koppi ask --always run install after each change -- './build.sh install'
+koppi ask --session run try the parser on the real files -- 'cd test && ./try.sh "a b"'
 koppi ask write ~/dev/shop-docs -- the docs change with the code
 ```
 
@@ -176,6 +177,7 @@ koppi ask write ~/dev/shop-docs -- the docs change with the code
   shows them, who asks, what a yes gives, and what can go wrong with it.
 - `--always` proposes to allow it for good. You say so with one key, and nobody edits a file. It is for all that `koppi.toml` has as a
   list, and `clipboard`. `read` and `write` name another project, and are always for good: it is there from the next start.
+- `--session` proposes to allow it until the koppi ends. You can also say so to a question without it.
 - When the judge allows a proposed one, the agent goes on at once, and the question stays for you as an offer.
 
 - `run` runs one command on the computer, in the directory of the project, and gives back what it says. The words before `--` tell
@@ -188,6 +190,11 @@ koppi ask write ~/dev/shop-docs -- the docs change with the code
   asks again** and shows what changed. The judge can allow the new one for this time. What these files use is not watched, such
   as the source that a build script builds: say always only where you trust the agent that much. A command with `cd`, quotes,
   variables or `*`, or with a program of the project that is no text, can hide its files and is only for one time.
+- "Until this koppi ends" (`s`) is between one time and always, for a command, a password, a login or a file. Nothing is written
+  to `koppi.toml`, and the next koppi asks again. It works for each command, also one with `cd` or quotes. When a file of the
+  project that the command names changes, it asks again and shows what changed, but in such a command koppi cannot see
+  all files. For an address, a repository, a mail account and a browser profile the plain yes is until the end already.
+- A question is for the files as they were when it was asked. When one changes while it waits, it goes away and a new one comes.
 - `koppi rights` outside, in the project, shows what is there for good, and `koppi rights drop <number>` takes one back at once.
 - A line in the file of the computer or in a directory above is for all projects below it. A command with one of `" # , [ ] \` cannot be in
   the list: make it a script.
@@ -195,8 +202,9 @@ koppi ask write ~/dev/shop-docs -- the docs change with the code
 
 ```sh
 koppi asks                # outside: the questions that wait
-koppi allow               # shows each one in words and takes y or n
-koppi allow 1             # a secret: this time. An address or a repository: until the koppi ends
+koppi allow               # shows each one in words and takes the answer
+koppi allow 1             # a command or a secret: this time. An address or a repository: until the koppi ends
+koppi allow 1 --session   # a command or a secret: until the koppi ends
 koppi allow 1 --always    # and write it to koppi.toml
 koppi deny 1
 ```
@@ -249,8 +257,8 @@ one line of JSON and gives one back. `tyttyy` 1.7 carries the lines from another
 
 | `do` | Has | Answer |
 |---|---|---|
-| `state` | `known`, the `is` of the last answer; `wait`, up to 20000 ms for another one | `is`, `project`, `repo`, `questions` (`number`, `kind`, `what`, `why`, `means`, and `wish`: `always`, `offer` or nothing), `rights` (`right`, `what`, `always`), `wrong` (a mistake in the file) |
-| `answer` | `number`, `yes`, `always` | `done` |
+| `state` | `known`, the `is` of the last answer; `wait`, up to 20000 ms for another one | `is`, `project`, `repo`, `questions` (`number`, `kind`, `what`, `why`, `means`, `wish`: `always`, `session`, `offer` or nothing, and `session`: whether it takes that answer), `rights` (`right`, `what`, `always`), `wrong` (a mistake in the file) |
+| `answer` | `number`, `yes`, and `session` or `always` | `done` |
 | `give` | `right`, `what`, `always`. `see` and `change` only with `always` | `done` |
 | `kill` | | `done` |
 

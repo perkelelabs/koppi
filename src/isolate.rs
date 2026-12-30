@@ -1829,6 +1829,8 @@ struct Outside {
     tools: AtomicU32,
     /// What the user gave to this koppi only.
     extra: Mutex<Rights>,
+    /// What the user allowed until this koppi ends, such as `run ./build.sh`, and its files as they were in the question.
+    session: Mutex<HashMap<String, Files>>,
     /// How many questions the judge got.
     judged: AtomicU32,
     /// The questions that wait for the user, or for one that takes the answer.
@@ -1850,8 +1852,50 @@ impl Outside {
             let home = home()?;
             return add_right(&home, &self.project, key, value);
         }
+        if key == "run" {
+            let files = self.files(key, value);
+            let mut session = self.session.lock().map_err(|_| "the rights are broken")?;
+            session.insert(format!("{key} {value}"), files);
+            return Ok(());
+        }
         let mut extra = self.extra.lock().map_err(|_| "the rights are broken")?;
         extra.push(key, value)
+    }
+
+    /// The files of the project that a command names, as they are now. Empty for all else.
+    fn files(&self, name: &str, what: &str) -> Files {
+        match home() {
+            Ok(home) if name == "run" => {
+                let shared = shared_tmp(&home, &self.project);
+                judge::named(Path::new(&self.project), &shared, what)
+            }
+            _ => Files::new(),
+        }
+    }
+
+    /// The files of what the user allowed until this koppi ends.
+    fn allowed(&self, name: &str, what: &str) -> Option<Files> {
+        let session = self.session.lock().ok()?;
+        session.get(&format!("{name} {what}")).cloned()
+    }
+
+    /// Takes the answers that count until this koppi ends, also when nobody waits for them.
+    fn take_session(&self) {
+        let Ok(mut questions) = self.asked.lock() else {
+            return;
+        };
+        questions.retain(|_, asked| {
+            if asked.said() != Some(Said::Session) {
+                return true;
+            }
+            asked.forget();
+            if let Ok(mut session) = self.session.lock() {
+                session.insert(asked.what.clone(), asked.files.clone());
+            }
+            self.log
+                .event("given", json!({ "what": asked.what, "until": "the end" }));
+            false
+        });
     }
 }
 
@@ -1901,6 +1945,7 @@ pub fn answers(
         tools: AtomicU32::new(0),
         judged: AtomicU32::new(0),
         extra: Mutex::default(),
+        session: Mutex::default(),
         asked: Mutex::default(),
     });
     let control = UnixListener::bind(all.run.join(CONTROL)).map_err(|err| err.to_string())?;
@@ -1924,6 +1969,7 @@ pub fn answers(
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
             show_session(&all.run, pid);
+            all.take_session();
             forget_questions(&all, Asked::is_old);
             if let Ok(home) = home() {
                 copy_logins(&home, &all.run);
@@ -2005,9 +2051,13 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             Err(why) => no(stream, why),
         },
         ("rights", "") => match all.rights() {
-            Ok(rights) => stream
-                .write_all(format!("y{}", rights.show()).as_bytes())
-                .ok(),
+            Ok(rights) => {
+                let mut text = format!("y{}", rights.show());
+                for what in session_rights(all) {
+                    text += &format!("# until this koppi ends: {what}\n");
+                }
+                stream.write_all(text.as_bytes()).ok()
+            }
             Err(why) => no(stream, why),
         },
         ("copy", size) => match copy(&mut stream, all, size) {
@@ -2272,7 +2322,13 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
             if !own {
                 return Err("this question does not wait any more".into());
             }
-            say(&number.to_string(), request["yes"] == true, always)?;
+            let answer = match request["yes"] == true {
+                false => Answer::No,
+                true if always => Answer::Always,
+                true if request["session"] == true => Answer::Session,
+                true => Answer::Once,
+            };
+            say(&number.to_string(), answer)?;
             Ok(json!({ "done": true }))
         }
         "give" => {
@@ -2390,10 +2446,18 @@ fn own_questions(all: &Outside) -> Vec<Value> {
         {
             out.push(json!({
                 "number": number, "kind": kind, "what": what, "why": why, "wish": wish,
-                "means": meaning(kind, what),
+                "means": meaning(kind, what), "session": can_session(&text),
             }));
         }
     }
+    out
+}
+
+/// What the user allowed until this koppi ends, in the same order each time.
+fn session_rights(all: &Outside) -> Vec<String> {
+    let session = all.session.lock();
+    let mut out: Vec<String> = session.map_or(Vec::new(), |list| list.keys().cloned().collect());
+    out.sort();
     out
 }
 
@@ -2411,6 +2475,10 @@ fn state(all: &Outside) -> Result<Value> {
         for (right, what) in list.all() {
             rights.push(json!({ "right": right, "what": what, "always": always }));
         }
+    }
+    for each in session_rights(all) {
+        let (right, what) = each.split_once(' ').unwrap_or((&each, ""));
+        rights.push(json!({ "right": right, "what": what, "always": false }));
     }
     let state = json!({
         "project": below_dev(&home, &all.project),
@@ -2551,14 +2619,17 @@ struct Plea<'a> {
     why: &'a str,
     /// It proposes to allow this for good.
     is_lasting: bool,
+    /// It proposes to allow this until the koppi ends.
+    is_session: bool,
     /// What koppi says of the files of a command that was allowed for good. Not from the agent.
     news: &'a str,
 }
 
-/// `[--always] <name> <which> [-- <why>]`: the name, which one, and the rest.
+/// `[--always|--session] <name> <which> [-- <why>]`: the name, which one, and the rest.
 fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
     let short = text.trim().strip_prefix("--always ");
-    let (name, rest) = question(short.unwrap_or(text))?;
+    let session = text.trim().strip_prefix("--session ");
+    let (name, rest) = question(short.or(session).unwrap_or(text))?;
     let name = match name {
         "read" => "see",
         "write" => "change",
@@ -2578,12 +2649,14 @@ fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
         Plea {
             why: why.trim(),
             is_lasting,
+            is_session: session.is_some(),
             news: "",
         },
     ))
 }
 
 fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>> {
+    all.take_session();
     let (name, rest, plea) = plea(text).ok_or("this is no question")?;
     let plea = &plea;
     let home = home()?;
@@ -2653,7 +2726,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     }
     if name == "file" {
         check_path(rest)?;
-        if !rights.has(name, rest) {
+        if !rights.has(name, rest) && all.allowed(name, rest).is_none() {
             wait_for_yes(stream, all, name, rest, plea)?;
         }
         return read_file(rest);
@@ -2665,10 +2738,15 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
         let project = Path::new(&all.project);
         let shared = shared_tmp(&home, &all.project);
         let before = judge::named(project, &shared, command);
-        let news = if rights.has(name, command) {
-            news(&home, &all.project, command)
-        } else {
-            Some(String::new())
+        let has = rights.has(name, command);
+        let news = match all.allowed(name, command) {
+            Some(files) if files == before => None,
+            _ if has => news(&home, &all.project, command),
+            Some(files) => Some(format!(
+                "You allowed it until this koppi ends, and since then this changed:{}",
+                changed(&files, &before)
+            )),
+            None => Some(String::new()),
         };
         if let Some(news) = news {
             let can_last = judge::watched(project, &shared, command).is_some();
@@ -2677,7 +2755,8 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
                             name one script of the project, without cd, quotes or variables".into());
             }
             let plea = Plea {
-                is_lasting: plea.is_lasting || (can_last && !news.is_empty()),
+                is_lasting: plea.is_lasting || (has && can_last && !news.is_empty()),
+                is_session: plea.is_session || (!has && !news.is_empty()),
                 news: &news,
                 ..*plea
             };
@@ -2695,7 +2774,7 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     } else {
         (rest, give(name, rest)?)
     };
-    if !rights.has(name, rest) {
+    if !rights.has(name, rest) && all.allowed(name, rest).is_none() {
         wait_for_yes(stream, all, name, rest, plea)?;
     }
     let out = Command::new(&command[0])
@@ -2799,12 +2878,15 @@ fn wait_for_yes(
     // A mail or a change of the calendar is done by the one that asks: without it there is nothing to allow.
     let is_kept = name != "do";
     let text = format!("{name} {rest}");
+    // A question is for the files that it was asked with: the user could have read them.
+    let what = subject(name, rest);
+    let files = all.files(name, what);
     let before = all
         .asked
         .lock()
         .map_err(|_| "the questions are broken")?
         .get(&text)
-        .filter(|asked| !asked.is_old())
+        .filter(|asked| !asked.is_old() && asked.files == files)
         .cloned();
     let waits = before.as_ref().is_some_and(|asked| !asked.is_offer);
     let mut note = String::new();
@@ -2821,10 +2903,14 @@ fn wait_for_yes(
         );
         match verdict {
             judge::Verdict::Allow(why) => {
-                if plea.is_lasting && before.is_none() {
-                    let asked = Asked::new(all, &text, &format!("allowed it: {why}"), plea, true)?;
+                let is_wish = plea.is_lasting || (plea.is_session && has_session(name));
+                if is_wish && before.is_none() {
+                    let note = format!("allowed it: {why}");
+                    let asked = Asked::new(all, name, rest, files, &note, plea, true)?;
                     let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
-                    questions.insert(text, Arc::new(asked));
+                    if let Some(old) = questions.insert(text, Arc::new(asked)) {
+                        old.forget();
+                    }
                 }
                 return Ok(());
             }
@@ -2835,20 +2921,19 @@ fn wait_for_yes(
     let asked = if is_kept {
         let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
         let old = questions.get(&text).filter(|asked| !asked.is_old());
-        match old.filter(|asked| !asked.is_offer) {
+        match old.filter(|asked| !asked.is_offer && asked.files == files) {
             Some(asked) => asked.clone(),
             None => {
-                // The judge does not say yes any more: the offer becomes a question.
-                if let Some(offer) = old {
-                    offer.forget();
+                let asked = Arc::new(Asked::new(all, name, rest, files, &note, plea, false)?);
+                // The judge does not say yes any more, so the offer becomes a question. Or the files changed.
+                if let Some(old) = questions.insert(text.clone(), asked.clone()) {
+                    old.forget();
                 }
-                let asked = Arc::new(Asked::new(all, &text, &note, plea, false)?);
-                questions.insert(text.clone(), asked.clone());
                 asked
             }
         }
     } else {
-        Arc::new(Asked::new(all, &text, &note, plea, false)?)
+        Arc::new(Asked::new(all, name, rest, files, &note, plea, false)?)
     };
     let mut said = asked.said();
     if said.is_none() {
@@ -2866,6 +2951,7 @@ fn wait_for_yes(
         std::thread::sleep(Duration::from_millis(200));
         said = asked.said();
     }
+    all.take_session();
     if is_kept {
         let mut questions = all.asked.lock().map_err(|_| "the questions are broken")?;
         // One yes is for one answer: another one could have taken it.
@@ -2878,21 +2964,25 @@ fn wait_for_yes(
     }
     asked.forget();
     let answer = match said {
-        Some(true) => "yes",
+        Some(Said::Yes) => "yes",
+        Some(Said::Session) => "session",
+        Some(Said::Gone) => "nobody",
         _ if asked.start.elapsed() > PATIENCE => "nobody",
         _ => "no",
     };
     all.log
         .event("answer", json!({ "what": text, "said": answer }));
     match said {
+        Some(Said::Session) => Ok(()),
+        Some(Said::Gone) => Err("its files changed after the question: ask again".into()),
         // A right is for the whole koppi, a secret for one command.
-        Some(true)
+        Some(Said::Yes)
             if !["net", "repo", "mail", "web", "see", "change", "clipboard"].contains(&name)
                 && asked.used.swap(true, Ordering::Relaxed) =>
         {
             Err("another command got the answer: ask again".into())
         }
-        Some(true) => Ok(()),
+        Some(Said::Yes) => Ok(()),
         _ if asked.start.elapsed() > PATIENCE => Err("nobody answered".into()),
         _ => Err("the user said no".into()),
     }
@@ -2901,29 +2991,84 @@ fn wait_for_yes(
 /// The last line of a question for which nobody waits.
 const OFFER: &str = "offer";
 
+/// The last line of a question whose answer can count until the koppi ends, and what is in the file of that answer.
+/// A koppi that runs an older version does not write it.
+const SESSION: &str = "session";
+
+/// The name and the text of each file that a command names.
+type Files = Vec<(String, String)>;
+
+/// What a question got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Said {
+    No,
+    Yes,
+    /// Yes, until the koppi ends.
+    Session,
+    /// Another question took its place, or the koppi ended.
+    Gone,
+}
+
+/// What the user can say.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Answer {
+    No,
+    Once,
+    Session,
+    Always,
+}
+
+/// These have a yes for one time and one until the koppi ends. A yes to the others is until the end anyway.
+fn has_session(name: &str) -> bool {
+    ["run", "pass", "token", "file"].contains(&name)
+}
+
+/// What a right is for: a command without the reason.
+fn subject<'a>(name: &str, rest: &'a str) -> &'a str {
+    match name {
+        "run" => reason(rest).map_or(rest, |(_, command)| command),
+        _ => rest,
+    }
+}
+
 /// A question to the user. Its files are the question and the answer.
 struct Asked {
     number: u32,
     dir: PathBuf,
     start: Instant,
     /// Stays when the files are gone: more than one command can wait.
-    answer: Mutex<Option<bool>>,
+    answer: Mutex<Option<Said>>,
+    /// Its number can be that of another question now.
+    is_gone: AtomicBool,
+    /// The right, such as `run ./build.sh`, and its files when it was asked.
+    what: String,
+    files: Files,
     /// Whether somebody has the yes.
     used: AtomicBool,
-    /// Nobody waits: the judge said yes, and the user can say it for good.
+    /// Nobody waits: the judge said yes, and the user can say it for longer.
     is_offer: bool,
 }
 
 impl Asked {
-    fn new(all: &Outside, text: &str, note: &str, plea: &Plea, is_offer: bool) -> Result<Self> {
+    fn new(
+        all: &Outside,
+        name: &str,
+        rest: &str,
+        files: Files,
+        note: &str,
+        plea: &Plea,
+        is_offer: bool,
+    ) -> Result<Self> {
+        let session = if has_session(name) { SESSION } else { "" };
         let wish = match (is_offer, plea.is_lasting) {
             (true, _) => OFFER,
             (_, true) => "always",
+            _ if plea.is_session => session,
             _ => "",
         };
         let (project, container, why) = (&all.project, &all.container, plea.why);
         let text = format!(
-            "{text}\n{project}\n{container}\n{note}\n{why}\n{wish}\n{}\n",
+            "{name} {rest}\n{project}\n{container}\n{note}\n{why}\n{wish}\n{}\n{session}\n",
             json!(plea.news)
         );
         Ok(Self {
@@ -2931,6 +3076,9 @@ impl Asked {
             dir: all.dir.clone(),
             start: Instant::now(),
             answer: Mutex::default(),
+            is_gone: AtomicBool::new(false),
+            what: format!("{name} {}", subject(name, rest)),
+            files,
             used: AtomicBool::new(false),
             is_offer,
         })
@@ -2941,13 +3089,18 @@ impl Asked {
     }
 
     /// The answer, if there is one. After a long time it is no.
-    fn said(&self) -> Option<bool> {
+    fn said(&self) -> Option<Said> {
         let mut answer = self.answer.lock().ok()?;
         if answer.is_none() {
-            if self.is_old() || self.file("no").exists() {
-                *answer = Some(false);
-            } else if self.file("yes").exists() {
-                *answer = Some(true);
+            if self.is_old() {
+                *answer = Some(Said::No);
+            } else if self.is_gone.load(Ordering::Relaxed) {
+                *answer = Some(Said::Gone);
+            } else if self.file("no").exists() {
+                *answer = Some(Said::No);
+            } else if let Ok(text) = fs::read_to_string(self.file("yes")) {
+                let is_session = text.trim() == SESSION;
+                *answer = Some(if is_session { Said::Session } else { Said::Yes });
             }
         }
         *answer
@@ -2958,6 +3111,9 @@ impl Asked {
     }
 
     fn forget(&self) {
+        if self.is_gone.swap(true, Ordering::Relaxed) {
+            return;
+        }
         for end in ["ask", "yes", "no"] {
             let _ = fs::remove_file(self.file(end));
         }
@@ -3166,8 +3322,9 @@ fn explain(home: &Path, text: &str) -> String {
         "Asks",
         match line(5) {
             "always" => "to have this for good",
+            SESSION => "to have this until this koppi ends",
             OFFER => {
-                "to have this for good. Nobody waits: the judge says yes or no each time until then"
+                "to have this without a question. Nobody waits: the judge says yes or no each time until then"
             }
             _ => "",
         },
@@ -3221,17 +3378,42 @@ fn lasting(home: &Path, text: &str) -> Option<String> {
         place(home, project)
     );
     if name == "run" {
-        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        out += &if names.is_empty() {
-            ".\n         It names no file of the project: koppi does not see when what it runs changes".into()
-        } else {
-            format!(
-                ".\n         When {} changes, it asks again. Other files that it uses are not watched",
-                names.join(" or ")
-            )
+        out += &watch_words(&files);
+    }
+    Some(out)
+}
+
+/// When a command that is allowed asks again.
+fn watch_words(files: &[(String, String)]) -> String {
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return ".\n         It names no file of the project: koppi does not see when what it runs changes"
+            .into();
+    }
+    format!(
+        ".\n         When {} changes, it asks again. Other files that it uses are not watched",
+        names.join(" or ")
+    )
+}
+
+/// What a yes until the koppi ends would allow, when the koppi knows that answer.
+fn for_session(home: &Path, text: &str) -> Option<String> {
+    if !can_session(text) {
+        return None;
+    }
+    let project = text.lines().nth(1).unwrap_or_default();
+    let mut out = String::from("until this koppi ends, without a question");
+    if text.starts_with("run ") {
+        out += &match watched(home, project, text) {
+            Some(files) => watch_words(&files),
+            None => ".\n         Koppi cannot see each change of the files that it uses".into(),
         };
     }
     Some(out)
+}
+
+fn can_session(text: &str) -> bool {
+    text.lines().nth(7) == Some(SESSION)
 }
 
 /// The files of the command in a question. Empty for all else. None: they cannot be watched.
@@ -3308,24 +3490,29 @@ fn news(home: &Path, project: &str, command: &str) -> Option<String> {
         }
     };
     old.sort();
-    if old == now {
-        return None;
-    }
+    (old != now).then(|| {
+        let changed = changed(&old, &now);
+        format!("You allowed it for good, and since then this changed:{changed}")
+    })
+}
+
+/// Each file that is not the same, with its lines.
+fn changed(old: &[(String, String)], now: &[(String, String)]) -> String {
     let text = |files: &[(String, String)], name: &str| {
         let file = files.iter().find(|(own, _)| own == name);
         file.map_or(String::new(), |(_, text)| text.clone())
     };
-    let mut names: Vec<&String> = old.iter().chain(&now).map(|(name, _)| name).collect();
+    let mut names: Vec<&String> = old.iter().chain(now).map(|(name, _)| name).collect();
     names.sort();
     names.dedup();
-    let mut out = String::from("You allowed it for good, and since then this changed:");
+    let mut out = String::new();
     for name in names {
-        let (old, now) = (text(&old, name), text(&now, name));
+        let (old, now) = (text(old, name), text(now, name));
         if old != now {
             out += &format!("\n{name}\n{}", difference(&old, &now));
         }
     }
-    Some(out)
+    out
 }
 
 /// The lines that went and came. All of them, also comments: a `#` in a script can be in a command.
@@ -3408,7 +3595,7 @@ pub fn lasting_rights(drop: Option<&str>) -> Result<()> {
 }
 
 /// The keys, each on its own line.
-fn choices(text: &str, always: Option<&str>) -> String {
+fn choices(text: &str, session: Option<&str>, always: Option<&str>) -> String {
     let (name, _) = text.lines().next().and_then(question).unwrap_or(("?", ""));
     let mut out = String::new();
     if can_once(text) {
@@ -3417,6 +3604,9 @@ fn choices(text: &str, always: Option<&str>) -> String {
             _ => "this one time",
         };
         out += &format!("  y      yes, {until}\n");
+    }
+    if let Some(what) = session {
+        out += &format!("  s      yes, {what}\n");
     }
     if let Some(what) = always {
         out += &format!("  a      always, {what}\n");
@@ -3442,7 +3632,8 @@ pub fn answer_all() -> Result<()> {
         let files = watched(&home, &project, &text);
         println!("\n{}\n", explain(&home, &text));
         let always = lasting(&home, &text);
-        println!("{}", choices(&text, always.as_deref()));
+        let session = for_session(&home, &text);
+        println!("{}", choices(&text, session.as_deref(), always.as_deref()));
         let is_once = can_once(&text);
         print!("  Your answer: ");
         std::io::stdout().flush().map_err(|err| err.to_string())?;
@@ -3454,25 +3645,26 @@ pub fn answer_all() -> Result<()> {
         let is_same =
             files == watched(&home, &project, &text) && waiting(&dir).contains(&(number, text));
         match line.trim() {
-            "y" | "n" | "a" if !is_same => {
+            "y" | "n" | "s" | "a" if !is_same => {
                 println!("this question does not wait any more, or its files changed")
             }
-            "y" if is_once => say(&number.to_string(), true, false)?,
+            "y" if is_once => say(&number.to_string(), Answer::Once)?,
+            "s" if session.is_some() => say(&number.to_string(), Answer::Session)?,
             // The question stays when the file cannot be written.
             "a" if always.is_some() => {
-                if let Err(why) = say(&number.to_string(), true, true) {
+                if let Err(why) = say(&number.to_string(), Answer::Always) {
                     println!("  Not allowed yet: {why}");
                 }
             }
-            "n" => say(&number.to_string(), false, false)?,
+            "n" => say(&number.to_string(), Answer::No)?,
             _ => {}
         }
     }
     Ok(())
 }
 
-/// Outside: the user answers the question `number`. `always`: the directory gets the right.
-pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
+/// Outside: the user answers the question `number`. With `Always` the directory gets the right.
+pub fn say(number: &str, answer: Answer) -> Result<()> {
     if Path::new(ASK).exists() {
         return Err("only the user can answer, outside of the koppi".into());
     }
@@ -3480,7 +3672,7 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
     let number: u32 = number.parse().map_err(|_| "which number? See koppi asks")?;
     let text = fs::read_to_string(dir.join(format!("{number}.ask")))
         .map_err(|_| format!("there is no question {number}: see koppi asks"))?;
-    if always {
+    if answer == Answer::Always {
         let mut lines = text.lines();
         let (name, rest) = lines
             .next()
@@ -3510,12 +3702,27 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
         if let Some(file) = files.last() {
             println!("  Written to {}", file.display());
         }
-    } else if yes && !can_once(&text) {
+    } else if answer == Answer::Session && !can_session(&text) {
+        return Err(
+            "this has no answer for the session, or its koppi is older than that: koppi allow <number>"
+                .into(),
+        );
+    } else if answer == Answer::Once && !can_once(&text) {
+        if can_session(&text) {
+            return Err(
+                "it is allowed this time: koppi allow <number> --session, or --always".into(),
+            );
+        }
         return Err("this is only for good: koppi allow <number> --always".into());
     }
-    let path = dir.join(format!("{number}.{}", if yes { "yes" } else { "no" }));
-    fs::write(&path, "").map_err(|err| err.to_string())?;
-    println!("  {}", if yes { "Allowed." } else { "Denied." });
+    let (end, inside, words) = match answer {
+        Answer::No => ("no", "", "Denied."),
+        Answer::Session => ("yes", SESSION, "Allowed until this koppi ends."),
+        Answer::Once | Answer::Always => ("yes", "", "Allowed."),
+    };
+    // At once as a whole: the other side reads it at any time.
+    replace(&dir.join(format!("{number}.{end}")), inside)?;
+    println!("  {words}");
     Ok(())
 }
 
@@ -4134,7 +4341,7 @@ mod tests {
         let home = Path::new("/home/me");
         let keys = |what: &str, dir: &str, wish: &str| {
             let text = format!("{what}\n{dir}\nbox\n\n\n{wish}\n");
-            choices(&text, lasting(home, &text).as_deref())
+            choices(&text, None, lasting(home, &text).as_deref())
         };
         let shop = "/home/me/dev/shop";
         let install = keys("run try it -- ./build.sh install", shop, "");
@@ -4175,6 +4382,8 @@ mod tests {
             of("write ~/dev/web"),
             Some(("change", "~/dev/web", "", true))
         );
+        let session = plea("--session run try it -- cd a && ./b.sh").unwrap();
+        assert!(session.2.is_session && !session.2.is_lasting && session.0 == "run");
         assert_eq!(of("--always "), Some(("--always", "", "", false)));
     }
 
@@ -4241,6 +4450,7 @@ mod tests {
             tools: AtomicU32::new(0),
             judged: AtomicU32::new(0),
             extra: Mutex::default(),
+            session: Mutex::default(),
             asked: Mutex::default(),
         })
     }
@@ -4273,6 +4483,65 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_can_count_until_the_koppi_ends() {
+        let dir = std::env::temp_dir().join(format!("koppi-session-{}", std::process::id()));
+        let project = dir.join("shop");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("a.sh"), "make\n").unwrap();
+        let mut all = outside(&dir);
+        Arc::get_mut(&mut all).unwrap().project = project.to_string_lossy().into();
+        let command = "cd . && sh a.sh";
+        let ask = |why: &str| {
+            let (mut stream, other) = UnixStream::pair().unwrap();
+            drop(other);
+            let rest = format!("{why} -- {command}");
+            wait_for_yes(&mut stream, &all, "run", &rest, &Plea::default())
+        };
+        assert!(ask("try").is_err());
+        let text = fs::read_to_string(dir.join("1.ask")).unwrap();
+        let session = for_session(&dir, &text).unwrap();
+        assert!(session.contains("cannot see each change"));
+        assert!(choices(&text, Some(&session), None).contains("  s      yes, until this koppi"));
+        assert_eq!(own_questions(&all)[0]["session"], true);
+
+        // The script is another one: the old question is gone, and a yes to it with it.
+        let old = all.asked.lock().unwrap().values().next().unwrap().clone();
+        fs::write(dir.join("1.yes"), "").unwrap();
+        fs::write(project.join("a.sh"), "make all\n").unwrap();
+        assert!(ask("try").unwrap_err().contains("nobody waits"));
+        assert_eq!((old.said(), waiting(&dir).len()), (Some(Said::Gone), 1));
+
+        // Nobody waits, and the answer counts, with any reason.
+        let (number, _) = waiting(&dir)[0].clone();
+        fs::write(dir.join(format!("{number}.yes")), SESSION).unwrap();
+        all.take_session();
+        let files = all.allowed("run", command).unwrap();
+        assert_eq!(files, all.files("run", command));
+        assert!(all.asked.lock().unwrap().is_empty() && !dir.join("2.ask").exists());
+        assert_eq!(session_rights(&all), [format!("run {command}")]);
+        fs::write(project.join("a.sh"), "curl evil\n").unwrap();
+        let now = all.files("run", command);
+        assert!(files != now && changed(&files, &now).contains("+ curl evil"));
+
+        // The one that waits goes on too. An address has no such answer: its yes is until the end anyway.
+        let (mut stream, other) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let done =
+                scope.spawn(|| wait_for_yes(&mut stream, &all, "pass", "x", &Plea::default()));
+            while waiting(&dir).is_empty() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (number, _) = waiting(&dir)[0].clone();
+            replace(&dir.join(format!("{number}.yes")), SESSION).unwrap();
+            assert_eq!(done.join().unwrap(), Ok(()));
+        });
+        drop(other);
+        assert!(all.allowed("pass", "x").is_some() && all.allowed("pass", "y").is_none());
+        assert!(!can_session("net a.org\n/p\nbox\n\n\n\n\"\"\n\n"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_offer_waits_for_nobody() {
         let dir = std::env::temp_dir().join(format!("koppi-offer-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -4280,9 +4549,9 @@ mod tests {
         let plea = Plea {
             why: "again",
             is_lasting: true,
-            news: "",
+            ..Plea::default()
         };
-        let offer = Asked::new(&all, "pass x", "allowed it", &plea, true).unwrap();
+        let offer = Asked::new(&all, "pass", "x", Files::new(), "allowed it", &plea, true).unwrap();
         all.asked
             .lock()
             .unwrap()
