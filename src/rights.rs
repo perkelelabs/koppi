@@ -132,6 +132,40 @@ impl Rights {
         out
     }
 
+    /// For the agent: what counts now, in the words of the file.
+    pub fn show(&self) -> String {
+        let mut out = String::from(
+            "# What this koppi may use without a question, of all files that count and of what the user\n\
+             # said yes to. A change of read, write and vm counts from the next start.\n",
+        );
+        let all = self.all();
+        for (name, key) in LISTS {
+            let own = all.iter().filter(|(each, _)| *each == key);
+            let mut values: Vec<String> = Vec::new();
+            for (_, value) in own {
+                let value = if key == "see" || key == "change" {
+                    format!("\"~/dev/{value}\"")
+                } else {
+                    format!("\"{value}\"")
+                };
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+            }
+            if !values.is_empty() {
+                out += &format!("{name} = [{}]\n", values.join(", "));
+            }
+        }
+        for (name, is_on) in [
+            ("internet", self.internet != Some(false)),
+            ("clipboard", self.clipboard == Some(true)),
+            ("vm", self.vm == Some(true)),
+        ] {
+            out += &format!("{name} = {is_on}\n");
+        }
+        out
+    }
+
     fn list(&mut self, key: &str) -> Option<&mut Vec<String>> {
         Some(match key {
             "pass" => &mut self.pass,
@@ -428,6 +462,21 @@ internet = false
         // Before the user approved the file, it can only close.
         assert_eq!(open.tight().clipboard, None);
         assert_eq!(open.and(&closed.tight()).clipboard, Some(false));
+    }
+
+    #[test]
+    fn an_agent_sees_what_counts() {
+        let far = Rights::of("clipboard = true\npasswords = [\"a\"]").unwrap();
+        let near = Rights::of("passwords = [\"a\", \"b\"]\nread = [\"~/dev/kit\"]").unwrap();
+        let both = far.and(&near);
+        let text = both.show();
+        assert!(text.ends_with(
+            "\npasswords = [\"a\", \"b\"]\nread = [\"~/dev/kit\"]\n\
+             internet = true\nclipboard = true\nvm = false\n"
+        ));
+        assert_eq!(Rights::of(&text).unwrap().see, both.see);
+        let none = Rights::default().show();
+        assert!(none.ends_with("\ninternet = true\nclipboard = false\nvm = false\n"));
     }
 
     #[test]

@@ -58,7 +58,8 @@ vm = true                                   # a virtual machine, see below
 - `~/.config/koppi/koppi.toml` counts for all koppis of this computer, also those of `~/dev` and the home.
 - A file in a directory above counts too, such as `~/dev/company/koppi.toml` for all projects in `~/dev/company`. The lists
   add up. For `internet`, `clipboard` and `vm` the nearest file wins.
-- The koppi sees the file and cannot change it.
+- The koppi of a project sees its file and cannot change it. It does not see `~/.config/koppi/koppi.toml`: `koppi rights` in it
+  shows what counts now, of all files and of what you said yes to.
 - A file that koppi did not write counts only after you saw it, such as one that came with a repository or that you changed by
   hand: the next `koppi` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false`,
   `clipboard = false` and `vm = true` work at once. What you said yes to is in `~/.local/state/koppi/approved`.

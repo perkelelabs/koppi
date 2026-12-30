@@ -70,6 +70,7 @@ Usage:
 In a koppi:
   koppi ask <pass|token|file|run|net|repo|...> [<which>]
                                  ask the user for one secret, or to run one command outside
+  koppi rights                   what this koppi may use without a question
 
 A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
 project or in a directory above it (docs/isolation.md). A koppi cannot change that file.
@@ -153,6 +154,7 @@ fn run(words: &[&str]) -> Result<()> {
         }
         ["clipboard", args @ ..] => clipboard::paste(args),
         ["copy", args @ ..] => clipboard::copy(args),
+        ["rights"] => isolate::ask(&["rights"]),
         ["ask", rest @ ..] if !rest.is_empty() => isolate::ask(rest),
         ["asks"] => isolate::asks(),
         ["allow"] => isolate::answer_all(),

@@ -1953,6 +1953,12 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             // An agent also looks when there is none: this is no try to get out.
             Err(why) => no(stream, why),
         },
+        ("rights", "") => match all.rights() {
+            Ok(rights) => stream
+                .write_all(format!("y{}", rights.show()).as_bytes())
+                .ok(),
+            Err(why) => no(stream, why),
+        },
         ("copy", size) => match copy(&mut stream, all, size) {
             Ok(size) => {
                 all.log.event("copy", json!({ "size": size }));
@@ -1997,7 +2003,9 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
 fn copy(stream: &mut UnixStream, all: &Outside, size: &str) -> Result<usize> {
     if all.rights()?.clipboard != Some(true) {
         return Err(format!(
-            "the clipboard is closed. The user can open it with clipboard = true in {CONFIG}"
+            "the clipboard is closed. The user can open it with clipboard = true in {CONFIG} of the \
+             project, or in ~/.config/koppi/{CONFIG} for all projects, and a yes to that change in the \
+             next koppi. What counts now: koppi rights"
         ));
     }
     let size = clipboard::size(size)?;
