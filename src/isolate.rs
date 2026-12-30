@@ -2818,6 +2818,33 @@ fn steps(line: &str) -> String {
     out
 }
 
+/// What "always" would allow, when the file can have it.
+fn lasting(text: &str) -> Option<String> {
+    let (name, rest) = text.lines().next().and_then(question)?;
+    let what = match name {
+        "do" => return None,
+        "run" => reason(rest)?.1,
+        _ => rest,
+    };
+    rights::add("", name, what).ok()?;
+    Some(match name {
+        // The koppi can change the files of the project that a command uses.
+        "run" => format!(
+            "never ask again for: {what}\n         (also when the files that it uses change)"
+        ),
+        _ => format!("never ask again for {what}"),
+    })
+}
+
+/// The keys, each on its own line.
+fn choices(always: Option<&str>) -> String {
+    let mut out = String::from("  y      yes, this time\n");
+    if let Some(what) = always {
+        out += &format!("  a      always, {what}\n");
+    }
+    out + "  n      no\n  Enter  later\n"
+}
+
 /// Outside: shows each question that waits, and takes the answer.
 pub fn answer_all() -> Result<()> {
     let dir = questions()?;
@@ -2826,7 +2853,10 @@ pub fn answer_all() -> Result<()> {
         println!("no question waits");
     }
     for (number, text) in all {
-        print!("\n{}\n\n  y = yes, n = no, Enter = later: ", explain(&text));
+        println!("\n{}\n", explain(&text));
+        let always = lasting(&text);
+        println!("{}", choices(always.as_deref()));
+        print!("  Your answer: ");
         std::io::stdout().flush().map_err(|err| err.to_string())?;
         let mut line = String::new();
         std::io::stdin()
@@ -2835,8 +2865,14 @@ pub fn answer_all() -> Result<()> {
         // While the user was reading, the number could have become that of another question.
         let is_same = waiting(&dir).contains(&(number, text));
         match line.trim() {
-            "y" | "n" if !is_same => println!("this question does not wait any more"),
+            "y" | "n" | "a" if !is_same => println!("this question does not wait any more"),
             "y" => say(&number.to_string(), true, false)?,
+            // The question stays when the file cannot be written.
+            "a" if always.is_some() => {
+                if let Err(why) = say(&number.to_string(), true, true) {
+                    println!("  Not allowed yet: {why}");
+                }
+            }
             "n" => say(&number.to_string(), false, false)?,
             _ => {}
         }
@@ -2873,7 +2909,7 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
             "run" => format!("{why}. A long command can be a script of the project"),
             _ => why,
         })?;
-        println!("written to {project}/{CONFIG}");
+        println!("  Written to {project}/{CONFIG}");
     }
     let path = dir.join(format!("{number}.{}", if yes { "yes" } else { "no" }));
     fs::write(&path, "").map_err(|err| err.to_string())?;
@@ -3417,6 +3453,20 @@ mod tests {
         assert!(say("run ls").contains("it does not say why"));
         assert_eq!(reason("why -- a -- b"), Some(("why", "a -- b")));
         assert!(reason("ls").is_none() && reason(" -- ls").is_none());
+    }
+
+    #[test]
+    fn always_is_a_choice_only_where_it_works() {
+        let keys = |what: &str| choices(lasting(&format!("{what}\n/p\nbox\n")).as_deref());
+        assert!(
+            keys("run try it -- ./build.sh install")
+                .contains("never ask again for: ./build.sh install")
+        );
+        assert!(keys("net a.org").contains("a      always, never ask again for a.org"));
+        // A command that the file cannot have, one without a reason, and a mail.
+        for once in ["run try it -- echo \"a\"", "run ls", "do send a mail"] {
+            assert!(!keys(once).contains("always"), "{once}");
+        }
     }
 
     #[test]
