@@ -22,6 +22,16 @@ RUN sed -i 's/^# *\(en_US.UTF-8\|fi_FI.UTF-8\)/\1/' /etc/locale.gen && locale-ge
 # The agents do not update themselves: a new build does (update-pins).
 ENV LANG=en_US.UTF-8 DISABLE_AUTOUPDATER=1
 
+# The rustup of Ubuntu comes without a Rust, and the home of a koppi begins empty. This one is of the day of the
+# build, as the packages are, and rustup checks what it downloads.
+# It gives up on a slow network, so it gets more than one try. The user of a koppi can add targets to it.
+ENV RUSTUP_HOME=/usr/local/lib/rustup
+RUN echo "Rust of $KOPPI_DAY" \
+    && export CARGO_HOME=/tmp/cargo \
+    && add() { rustup toolchain install stable --profile minimal --component clippy,rustfmt,rust-src; } \
+    && { add || add || add; } \
+    && rustup default stable && rm -rf /tmp/cargo && chmod -R a+rwX "$RUSTUP_HOME"
+
 COPY pins fetch /usr/local/lib/koppi/
 RUN cd /usr/local/lib/koppi && ./fetch pins claude /usr/local/bin/claude && chmod 755 /usr/local/bin/claude \
     && ./fetch pins codex /tmp/codex.tar.gz && mkdir /usr/local/lib/codex \

@@ -10,6 +10,9 @@ koppi image build        # Ubuntu, the tools and the agents, and then your own l
 A koppi takes the newest image of this command. Where there is none, it takes that of a machine (docs/recipe.md), as before.
 A koppi that runs keeps the image that it began with.
 
+Rust is in it, the newest of the day of the build, with clippy and rustfmt. What `rustup` adds in a koppi, such as a target or
+another version, is gone when the koppi ends: put what you always need into your own layer.
+
 ## Your own layer
 
 A directory with a `Containerfile`, best a git repository: `~/.config/koppi/image` (a link is fine) or `KOPPI_IMAGE`.
