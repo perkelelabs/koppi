@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -458,7 +458,7 @@ fn output(
     Ok(out?)
 }
 
-/// One answer: of the program with the most quota, or else of the next one. `longest` is for each.
+/// One answer: of the program with the most quota, or else of a next one. `longest` is for each.
 fn model(
     home: &Path,
     rules: &str,
@@ -501,9 +501,7 @@ fn model(
     } else {
         NAMES.into_iter().filter(|name| is_there(name)).collect()
     };
-    let mut wrong = vec!["no model is there".to_owned()];
-    let mut found = None;
-    for name in names {
+    let one = |name: &'static str, goes_on: &mut dyn FnMut() -> bool| {
         let mut command = Command::new(if has_hub { "tokenhub" } else { name });
         if has_hub {
             command.args(["run", name, "--auto", "--quiet", "--"]);
@@ -512,20 +510,67 @@ fn model(
             .args(arguments(name, &dir, &rules, schema, &input))
             .env_remove("CLAUDECODE")
             .current_dir(&dir);
-        let said = output(&mut command, input.clone(), longest, &mut goes_on);
-        match said.and_then(|out| answer(name, &out)) {
-            Ok(value) => {
-                found = Some((name, value));
-                break;
-            }
-            Err(why) => wrong.push(format!("{name}: {why}")),
-        }
-        if !goes_on() {
-            break;
-        }
-    }
+        output(&mut command, input.clone(), longest, &mut || goes_on())
+            .and_then(|out| answer(name, &out))
+    };
+    let found = first(&names, longest * 3 / 10, &one, &mut goes_on);
     let _ = fs::remove_dir_all(&dir);
-    found.ok_or_else(|| wrong.split_off(usize::from(wrong.len() > 1)).join(", "))
+    found
+}
+
+/// The first good answer. The next program starts when the one before fails, or says nothing for `patience`: some
+/// hang now and then. That one may still answer, and all others end with the first answer.
+fn first(
+    names: &[&'static str],
+    patience: Duration,
+    one: &(impl Fn(&'static str, &mut dyn FnMut() -> bool) -> Result<Value> + Sync),
+    goes_on: &mut impl FnMut() -> bool,
+) -> Result<(&'static str, Value)> {
+    let is_over = AtomicBool::new(false);
+    let is_over = &is_over;
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut left = names.iter().copied();
+        let mut wrong = Vec::new();
+        let mut running = 0;
+        let mut is_next = true;
+        let mut since = Instant::now();
+        let found = loop {
+            if is_next || since.elapsed() > patience {
+                is_next = false;
+                since = Instant::now();
+                if let Some(name) = left.next() {
+                    let send = send.clone();
+                    running += 1;
+                    scope.spawn(move || {
+                        let said = one(name, &mut || !is_over.load(Ordering::Relaxed));
+                        let _ = send.send((name, said.map_err(|err| err.to_string())));
+                    });
+                }
+            }
+            if running == 0 {
+                break None;
+            }
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok((name, Ok(value))) => break Some((name, value)),
+                Ok((name, Err(why))) => {
+                    running -= 1;
+                    wrong.push(format!("{name}: {why}"));
+                    is_next = true;
+                }
+                Err(_) if !goes_on() => {
+                    wrong.push("nobody waits for it".into());
+                    break None;
+                }
+                Err(_) => {}
+            }
+        };
+        is_over.store(true, Ordering::Relaxed);
+        if wrong.is_empty() {
+            wrong.push("no model is there".into());
+        }
+        found.ok_or_else(|| wrong.join(", "))
+    })
 }
 
 /// What the judge says of a question. And who said it. None: there is no judge.
@@ -701,6 +746,37 @@ mod tests {
         for bad in [&b"allow"[..], b"{}", br#"{"is_error":true,"result":"{}"}"#] {
             assert!(answer("claude", bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_model_that_hangs_does_not_hold_the_question() {
+        let one = |name: &'static str, goes_on: &mut dyn FnMut() -> bool| -> Result<Value> {
+            match name {
+                "agy" => {
+                    while goes_on() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err("it was ended".into())
+                }
+                "claude" => Err("it failed".into()),
+                _ => Ok(json!({ "verdict": "ask" })),
+            }
+        };
+        let short = Duration::from_millis(50);
+        let long = Duration::from_secs(60);
+        let who = |names: &[&'static str], patience| {
+            first(names, patience, &one, &mut || true).map(|(name, _)| name)
+        };
+        assert_eq!(who(&["agy", "claude", "codex"], short).unwrap(), "codex");
+        // One that fails gives its turn away at once.
+        assert_eq!(who(&["claude", "codex"], long).unwrap(), "codex");
+        assert_eq!(
+            who(&["claude"], long).unwrap_err().to_string(),
+            "claude: it failed"
+        );
+        assert!(who(&[], long).is_err());
+        // Nobody waits: all end.
+        assert!(first(&["agy"], long, &one, &mut || false).is_err());
     }
 
     #[test]

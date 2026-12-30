@@ -207,8 +207,8 @@ words, and a line `@~/path` names the guide that your agents read.
   profiles of the browser are always yours, and so is a command that names the settings of koppi.
 - It sees the question, your policy and guide, `.git/config`, the last questions of the project, and the files of the project that
   the command names. These go to the model. It runs outside.
-- The model is the one with the most quota by `tokenhub recommend`: Claude, Codex or Antigravity. When it fails or needs more than
-  40 seconds, the next one gets the question. Without `tokenhub` it is the first of `claude`, `codex` and `agy` that is there.
+- The model is the one with the most quota by `tokenhub recommend`: Claude, Codex or Antigravity. When it fails, or has not
+  answered in 12 seconds, the next one gets the question too, and the first answer counts. Each has 40 seconds. Without `tokenhub` it is the first of `claude`, `codex` and `agy` that is there.
 - None of them has a tool that reaches a file, a command or the internet: `claude` runs with an empty list of tools, `codex` without
   its features for them, and `agy` with an agent that has none. With a false model that tries to run a command, `codex` 0.180 and
   `agy` refused it. Try this again when a new version changes its tools.
