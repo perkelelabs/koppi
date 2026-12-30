@@ -50,6 +50,7 @@ repos = ["me/shop-docs"]                    # GitHub repositories besides its ow
 mail = ["me@example.org"]                   # reads this account with mailbox; "*" is all
 browser = ["none", "me@example.org"]        # web3: a browser without logins, or this profile
 hosts = ["example.org:8443"]                # besides the web
+commands = ["./build.sh install"]           # these run outside, in the directory of the project
 internet = false                            # closes the web: only the hosts are open
 clipboard = true                            # puts text into the clipboard with wl-copy
 vm = true                                   # a virtual machine, see below
@@ -164,8 +165,14 @@ koppi ask run install the new version -- './sign.sh && xdg-open out.xpi'
 
 - `run` runs one command on the computer, in the directory of the project, and gives back what it says. The words before `--` tell
   the user why: they are those of the agent, and only the command is what runs. It is for what a koppi cannot do,
-  such as to sign with a key or to install into the browser: the key stays outside. It is asked each time. The command can use
+  such as to sign with a key or to install into the browser: the key stays outside. The command can use
   files that the koppi wrote, so a yes trusts these too.
+- "Always" writes the command to `commands`, and from then on it runs without a question, such as an install that you want after
+  each change. It counts word for word, with any reason, and each run is in the log as `outside`. **What the command runs is not
+  fixed**: the agent can change a script of the project and what it builds, and these run with your rights. So say always only in a
+  project where you trust the agent that much, or name a script that the koppi cannot change, outside of the project. A line in the
+  file of the computer or in a directory above is for all projects below it. A command with one of `" # , [ ] \` cannot be in
+  the list: make it a script.
 - A question stays for 30 minutes, also when the command that asked is gone. The same command again gets the answer.
 
 ```sh

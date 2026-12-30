@@ -11,6 +11,7 @@
 //! repos = ["me/shop-docs"]                 # of GitHub, besides its own
 //! mail = ["me@example.org"]                # accounts to read. "*" is all
 //! browser = ["me@example.org"]             # profiles of web3. "none" is one without logins
+//! commands = ["./build.sh install"]        # run outside, in the directory of the project
 //! clipboard = true                         # puts text into the clipboard of the computer
 //! vm = true                                # a virtual machine, not only a container
 //! ```
@@ -18,7 +19,7 @@
 use crate::net::opens;
 
 /// The name of a list in the file, and of the same right in a question.
-const LISTS: [(&str, &str); 9] = [
+const LISTS: [(&str, &str); 10] = [
     ("hosts", "net"),
     ("passwords", "pass"),
     ("logins", "token"),
@@ -28,6 +29,7 @@ const LISTS: [(&str, &str); 9] = [
     ("repos", "repo"),
     ("mail", "mail"),
     ("browser", "web"),
+    ("commands", "run"),
 ];
 
 /// What a new file says: nothing is given, and all names are there to see.
@@ -39,6 +41,7 @@ pub const TEMPLATE: &str = "\
 # files = [\"~/.config/shop/key\"]
 # read = [\"~/dev/other-project\"]
 # write = [\"~/dev/other-project\"]
+# commands = [\"./install.sh\"]
 # internet = false
 # clipboard = true
 # vm = true
@@ -59,6 +62,8 @@ pub struct Rights {
     pub web: Vec<String>,
     /// Files of the computer, as `~/path` or `/path`.
     pub file: Vec<String>,
+    /// Commands that run outside, word for word.
+    pub run: Vec<String>,
     /// The nearest file that says it counts.
     pub internet: Option<bool>,
     /// Puts text into the clipboard. Its images are there to paste without this.
@@ -177,6 +182,7 @@ impl Rights {
             "token" => &mut self.token,
             "repo" => &mut self.repo,
             "file" => &mut self.file,
+            "run" => &mut self.run,
             _ => return None,
         })
     }
@@ -192,6 +198,8 @@ impl Rights {
         let list = match name {
             "pass" => &self.pass,
             "file" => &self.file,
+            // Never a part of one: `/*` at the end is a word of the shell here.
+            "run" => return self.run.iter().any(|each| each == rest),
             "mail" | "web" => {
                 let list = if name == "mail" {
                     &self.mail
@@ -422,6 +430,7 @@ internet = false
             assert!(!rights.has("pass", other), "{other}");
         }
         assert!(!rights.has("run", "ls") && !rights.has("ssh", ""));
+        assert!(!rights.has("do", "ls"));
         assert_eq!(Rights::of(TEMPLATE).unwrap(), Rights::default());
         let all: String = TEMPLATE
             .lines()
@@ -550,6 +559,29 @@ internet = false
         for wrong in ["a\"]\nhosts = [\"*", "a, b", "", "#"] {
             assert!(add("", "pass", wrong).is_err(), "{wrong}");
         }
-        assert!(add("", "run", "ls").is_err());
+        assert!(add("", "do", "ls").is_err());
+    }
+
+    #[test]
+    fn a_command_counts_word_for_word() {
+        let text = add("", "run", "./build.sh install").unwrap();
+        assert_eq!(text, "commands = [\"./build.sh install\"]\n");
+        let rights = Rights::of(&text).unwrap();
+        assert!(rights.has("run", "./build.sh install"));
+        for other in [
+            "./build.sh",
+            "./build.sh install; id",
+            "./build.sh  install",
+            "",
+        ] {
+            assert!(!rights.has("run", other), "{other}");
+        }
+        let star = Rights::of("commands = [\"ls /*\"]").unwrap();
+        assert!(star.has("run", "ls /*") && !star.has("run", "ls /etc"));
+        assert!(rights.tight().run.is_empty(), "it waits for a yes");
+        // A list in the file has no way to write these.
+        for wrong in ["echo \"a\"", "a, b", "a # b", "[ -e a ]", "a\\b"] {
+            assert!(add("", "run", wrong).is_err(), "{wrong}");
+        }
     }
 }

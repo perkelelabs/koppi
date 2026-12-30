@@ -2255,6 +2255,7 @@ fn check_right(key: &str, value: &str) -> Result<()> {
         "mail" | "web" => value == "*" || check_name(value).is_ok(),
         "pass" => !value.is_empty() && check_name(value.trim_end_matches("/*")).is_ok(),
         "see" | "change" => home()?.join("dev").join(value).is_dir(),
+        "run" => !value.is_empty(),
         _ => false,
     };
     fine.then_some(()).ok_or_else(|| match key {
@@ -2523,8 +2524,10 @@ fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>>
     if name == "run" {
         let (_, command) =
             reason(rest).ok_or("say why, for the user: koppi ask run <why> -- '<command>'")?;
-        // Never a right: the koppi can change the files of the project that a command uses.
-        wait_for_yes(stream, all, name, rest)?;
+        // The reason is of the agent and can change: only the command counts.
+        if !rights.has(name, command) {
+            wait_for_yes(stream, all, name, rest)?;
+        }
         all.log.event("outside", json!({ "command": command }));
         return run_outside(Path::new(&all.project), command);
     }
@@ -2858,10 +2861,18 @@ pub fn say(number: &str, yes: bool, always: bool) -> Result<()> {
             .ok_or("this is no question")?;
         let home = home()?;
         let project = lines.next().unwrap_or_default();
-        if name == "do" || name == "run" {
+        if name == "do" {
             return Err("this is asked each time: koppi allow without --always".into());
         }
-        add_right(&home, project, name, rest)?;
+        let rest = if name == "run" {
+            reason(rest).ok_or("this is no command")?.1
+        } else {
+            rest
+        };
+        add_right(&home, project, name, rest).map_err(|why| match name {
+            "run" => format!("{why}. A long command can be a script of the project"),
+            _ => why,
+        })?;
         println!("written to {project}/{CONFIG}");
     }
     let path = dir.join(format!("{number}.{}", if yes { "yes" } else { "no" }));

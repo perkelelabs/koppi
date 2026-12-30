@@ -69,7 +69,8 @@ Usage:
 
 In a koppi:
   koppi ask <pass|token|file|run|net|repo|...> [<which>]
-                                 ask the user for one secret, or to run one command outside
+                                 ask the user for one secret, or to run one command outside.
+                                 The user can allow a command for good (koppi allow <n> --always)
   koppi rights                   what this koppi may use without a question
 
 A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
