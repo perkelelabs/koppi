@@ -17,7 +17,7 @@ The directory where it starts says what it sees. It is a container in each case:
 | `~` | the whole home, to read and write |
 | a directory with settings such as `~/.config`, or one outside of the home | it does not start |
 
-Its host name is the machine and the path, such as `x-dev-shop`, and `KOPPI` is set in it (`KOPPI_BOX` is the older name).
+Its host name is the machine and the path, such as `x-dev-shop`, and `KOPPI` is set in it.
 
 The `/tmp` of a koppi is its own, but one directory in it is also on the computer, at the same path: `/tmp/<host name>`, such as
 `/tmp/x-dev-shop`, and `KOPPI_TMP` names it. It is for what goes between the two without being in the project: a script that you

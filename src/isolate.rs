@@ -405,11 +405,9 @@ fn private(dir: &Path) -> Result<()> {
     made.map_err(|err| format!("{}: {err}", dir.display()))
 }
 
-/// `KOPPI_NO_BOX` is the older name, which sessions from before still have.
+/// Whether the user chose to have no koppi, with `NO_KOPPI`.
 fn has_none() -> bool {
-    ["NO_KOPPI", "KOPPI_NO_BOX"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    std::env::var_os("NO_KOPPI").is_some_and(|value| !value.is_empty())
 }
 
 pub fn run(words: &[&str]) -> Result<()> {
