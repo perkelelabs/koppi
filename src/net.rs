@@ -205,13 +205,16 @@ pub fn listen(models: &[u16]) -> Result<(), String> {
 }
 
 /// Inside: the ports of the models of an agent that came later. One that is taken leads there already.
-pub fn listen_more(models: &[u16]) {
+pub fn listen_more(models: &[u16]) -> bool {
+    let mut has_one = false;
     for port in models {
         let port = *port;
         if let Ok(model) = TcpListener::bind(("127.0.0.1", port)) {
             std::thread::spawn(move || serve(&model, move |tcp| model_client(tcp, port)));
+            has_one = true;
         }
     }
+    has_one
 }
 
 fn serve(listener: &TcpListener, client: impl Fn(TcpStream) -> Option<()> + Copy + Send + 'static) {

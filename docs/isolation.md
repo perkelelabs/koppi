@@ -85,8 +85,8 @@ koppi that starts there works in all of them:
 
 - `git push` works to the GitHub repositories of the projects. The next `koppi` in a terminal shows the new ones and asks once,
   because an agent can make a project with any address.
-- What the `koppi.toml` of each project gives counts too, after your yes to that file. `internet = false` and `vm = true` of one
-  close it for all, and `clipboard = true`, `systemd = true` and `commands` do not count: name a command from here, such as `shop/build.sh install`.
+- What the `koppi.toml` of each project gives counts too, after your yes to that file. `internet = false`, `clipboard = false`,
+  `systemd = false` and `vm = true` of one close it for all, and `clipboard = true`, `systemd = true` and `commands` do not count: name a command from here, such as `shop/build.sh install`.
 - The settings and hooks of their repositories and their `koppi.toml` are only to read. Those of a project that the agent makes are
   so from the next start.
 - "Always" writes to the `koppi.toml` of the directory, which is for all projects in it.
@@ -160,16 +160,17 @@ timers, `journalctl` and the limits of a service (`MemoryMax`) work. It needs an
   at the end, as in each koppi.
 - The root of the koppi has no `CAP_SYS_ADMIN`: with it, the agent could mount again, to write, what is only there to read. So `mount` and
   `hostname` do not work, and systemd leaves out `PrivateTmp`, `ProtectSystem` and the like of a service **without saying so**.
-- `vm = true` wins over it.
+- `vm = true` in a file wins over it.
 
 **One koppi for all agents of a directory.** The next `koppi` in the same directory brings its agent into the one that runs, so they
 share services, `localhost` and what is installed. It ends with its last agent.
 
 - Each agent has its own terminal and exit code, and its questions come into its own conversation. A question whose agent is gone shows
   in all of them.
-- **The agents are not apart from each other**: each can read the logins of the others and end them. Codex and agy use the login of the
-  first agent that brought one, Claude its own.
+- **The agents are not apart from each other**: each can read the logins of the others and end them. Codex uses the login of the
+  first running agent that brought one, agy that of the home, and Claude its own.
 - What you allow "until this koppi ends", the limits and `koppi kill`, also the one in pytty, are for all agents of it.
+- An agent that comes later does not find a conversation of Codex or agy that began outside of the koppi (`--resume`).
 - A change of `read`, `write` or of the projects counts when all agents ended. An agent that comes in between is told so.
 - When a terminal closes, its agent ends, but what it started in the background goes on until the koppi ends.
 
@@ -305,6 +306,8 @@ one line of JSON and gives one back. `tyttyy` 1.7 carries the lines from another
 | `give` | `right`, `what`, `always`. `see` and `change` only with `always` | `done` |
 | `kill` | | `done` |
 
+With `systemd = true` each agent has a socket of its own with its own questions, and `agents` in the state says how many use the koppi.
+
 A mistake is `{"error": "..."}`. The koppi itself cannot reach this socket.
 
 ## Logins
@@ -337,7 +340,7 @@ koppi kill <koppi>|all
 | `question`, `secret` | what the koppi asked for and got. Not the secret itself |
 | `start`, `end`, `stopped` | |
 
-The first process of the koppi holds each program until the log has it. `sudo` cannot kill or debug that process, and the
+Except with `systemd = true`, the first process of the koppi holds each program until the log has it. `sudo` cannot kill or debug that process, and the
 koppi ends with it. A koppi also ends when its log cannot be written.
 
 A koppi is killed when it goes over a limit: 100 closed addresses and repositories in a minute, 30 secrets in a minute, or 1 GB
