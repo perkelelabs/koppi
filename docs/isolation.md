@@ -22,7 +22,8 @@ Its host name is the machine and the path, such as `x-dev-shop`, and `KOPPI` is 
 The `/tmp` of a koppi is its own, but one directory in it is also on the computer, at the same path: `/tmp/<host name>`, such as
 `/tmp/x-dev-shop`, and `KOPPI_TMP` names it. It is for what goes between the two without being in the project: a script that you
 run, a screenshot, an output. All koppis of the project share it, only your user can open it, and it stays when the koppi ends,
-until the computer cleans its `/tmp`. The agent can change what is in it at any time, as with the files of the project.
+until the computer cleans its `/tmp`. In a machine of koppi it is in
+`~/.local/state/koppi/tmp`, and the path in `/tmp` is a link to it, because podman runs outside of the machine. The agent can change what is in it at any time, as with the files of the project.
 The rest of this text is about a project. [The image](image.md) is the same for all.
 
 | In the koppi | |

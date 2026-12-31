@@ -645,8 +645,9 @@ fn start(
 
     let ids = ids(run)?;
     let shared = shared_tmp(home, &project_text);
-    make_tmp(&shared, ids.uid)?;
-    mounts.push(Mount::new(&shared, &shared.to_string_lossy(), true));
+    let is_remote = std::env::var_os("CONTAINER_HOST").is_some();
+    let source = make_shared(home, &shared, ids.uid, is_remote)?;
+    mounts.push(Mount::new(&source, &shared.to_string_lossy(), true));
     if reach != Reach::Home {
         make_places(home, &state, &mounts)?;
     }
@@ -1350,6 +1351,27 @@ fn drop_links(top: &Path, path: &Path) -> Result<()> {
 fn shared_tmp(home: &Path, project: &str) -> PathBuf {
     let name = host_name(&machine_name(), &home.to_string_lossy(), project);
     Path::new("/tmp").join(name)
+}
+
+/// What podman mounts there. In a machine of koppi, podman runs on its host, which has the same home and not the same
+/// `/tmp`: there the directory is in the home, and the path in `/tmp` leads to it.
+fn make_shared(home: &Path, shared: &Path, uid: u32, is_remote: bool) -> Result<PathBuf> {
+    if !is_remote {
+        make_tmp(shared, uid)?;
+        return Ok(shared.to_owned());
+    }
+    let own = home.join(".local/state/koppi/tmp");
+    private(&own)?;
+    let own = own.join(shared.file_name().unwrap_or_default());
+    make_tmp(&own, uid)?;
+    if fs::read_link(shared).is_ok_and(|to| to == own) {
+        return Ok(own);
+    }
+    // An empty one is from a version that had it in /tmp here too. One with files stays, and is an error.
+    let _ = fs::remove_dir(shared);
+    std::os::unix::fs::symlink(&own, shared)
+        .map_err(|err| format!("{}: {err}: look at it and remove it", shared.display()))?;
+    Ok(own)
 }
 
 /// Everybody can write to /tmp: another user could have made it first, or a link in its place.
@@ -4554,6 +4576,27 @@ mod tests {
         assert!(make_tmp(&top.join("link"), uid).is_err());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(make_tmp(&dir, uid).is_err());
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn the_shared_tmp_of_a_machine_is_in_the_home() {
+        use std::os::unix::fs::MetadataExt;
+        let top = std::env::temp_dir().join(format!("koppi-shared-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let uid = fs::metadata(&top).unwrap().uid();
+        let (home, shared) = (top.join("home"), top.join("shop"));
+        assert_eq!(make_shared(&home, &shared, uid, false).unwrap(), shared);
+        // An empty directory from before gives way to the link, and the link is there the next time.
+        let own = home.join(".local/state/koppi/tmp/shop");
+        assert_eq!(make_shared(&home, &shared, uid, true).unwrap(), own);
+        assert_eq!(make_shared(&home, &shared, uid, true).unwrap(), own);
+        assert_eq!(fs::read_link(&shared).unwrap(), own);
+        fs::remove_file(&shared).unwrap();
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("keep"), "").unwrap();
+        assert!(make_shared(&home, &shared, uid, true).is_err());
+        assert!(shared.join("keep").exists());
         fs::remove_dir_all(top).unwrap();
     }
 
