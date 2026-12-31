@@ -36,6 +36,7 @@ The rest of this text is about a project. [The image](image.md) is the same for 
 | The model of Claude, Codex or agy, through `tokenhub run` | yes |
 | `podman` | an own one, with the network of the koppi |
 | `mailbox`, `web3` | what `koppi.toml` names, see below |
+| MCP servers of the computer, with `koppi mcp` | those that take part, with the rights in `koppi.toml` |
 | The images of the clipboard, with `wl-paste` | yes, to paste a screenshot. No text |
 | Text into the clipboard, with `wl-copy` | with `clipboard = true` in `koppi.toml` |
 | `git` with the GitHub repository of the project | yes, without a login in the koppi |
@@ -56,6 +57,7 @@ logins = ["cloudflare/me"]                  # these accounts of tokenhub
 repos = ["me/shop-docs"]                    # GitHub repositories besides its own
 mail = ["me@example.org"]                   # reads this account with mailbox; "*" is all
 browser = ["none", "me@example.org"]        # web3: a browser without logins, or this profile
+mcp = ["shop/orders:read"]                  # a right of the MCP server shop, see below
 hosts = ["example.org:8443"]                # besides the web
 commands = ["./build.sh install"]           # these run outside, in the directory of the project
 internet = false                            # closes the web: only the hosts are open
@@ -129,6 +131,22 @@ answer: no path of the koppi is used outside.
   computer. No `cookies`, `attach`, uploads or `file:`.
 - `browser` opens more than `hosts`: the browser reaches the internet and the networks of the computer. What the koppi has read can go out
   through it, and a profile acts as the user.
+
+## MCP servers
+
+A program outside can hold logins and data for many koppis and give each one only its part. It listens on
+`$XDG_RUNTIME_DIR/mcpd/<name>.sock` and speaks MCP, one JSON message on a line. `koppi mcp <name>` in a koppi is that server on stdin
+and stdout, for a command line or for the settings of an agent.
+
+- The first line that the server gets is from koppi and not from the agent:
+  `{"method":"caller","params":{"project":"company/shop","grants":["orders:read"]}}`. Later ones like it count for nothing.
+- `mcp = ["shop/orders:read"]` gives `orders:read` of the server `shop`. **What it means is for the server**, which has to refuse all else:
+  each koppi can connect to each server in that directory, also without a right. `*` at the end is all that begins so.
+- `koppi ask mcp shop/orders:read -- <why>` asks the user. A new right counts from the next connection.
+- The static programs in `~/.local/share/mcpd/bin` are in each koppi: the command lines of these servers.
+- The log has each connection as `mcp`, and not what goes through it.
+- A server can let the user approve what an agent asked for, on the computer. The judge never answers a command with `approve` or
+  `mcpd` in it, or in a script that it names. This is for the plain cases: read what you allow with `koppi allow`.
 
 ## The clipboard
 
@@ -237,7 +255,7 @@ koppi ask write ~/dev/shop-docs -- the docs change with the code
 - "Until this koppi ends" (`s`) is between one time and always, for a command, a password, a login or a file. Nothing is written
   to `koppi.toml`, and the next koppi asks again. It works for each command, also one with `cd` or quotes. When a file of the
   project that the command names changes, it asks again and shows what changed, but in such a command koppi cannot see
-  all files. For an address, a repository, a mail account and a browser profile the plain yes is until the end already.
+  all files. For an address, a repository, a mail account, a browser profile and an MCP server the plain yes is until the end already.
 - A question is for the files as they were when it was asked. When one changes while it waits, it goes away and a new one comes.
 - `koppi rights` outside, in the project, shows what is there for good, and `koppi rights drop <number>` takes one back at once.
 - A line in the file of the computer or in a directory above is for all projects below it. A command with one of `" # , [ ] \` cannot be in
@@ -268,8 +286,8 @@ words, and a line `@~/path` names the guide that your agents read.
 - Ask me before anything is published, released or deployed.
 ```
 
-- It answers `net`, `repo` and `run`: yes, no with a reason for the agent, or ask the user. Passwords, logins, files, mail and
-  profiles of the browser are always yours, and so is a command that names the settings of koppi.
+- It answers `net`, `repo` and `run`: yes, no with a reason for the agent, or ask the user. Passwords, logins, files, mail,
+  MCP servers and profiles of the browser are always yours, and so is a command that names the settings of koppi.
 - It sees the question, your policy and guide, `.git/config`, the last questions of the project, and the files of the project that
   the command names. These go to the model. It runs outside.
 - The model is the one with the most quota by `tokenhub recommend`: Claude, Codex or Antigravity. When it fails, or has not

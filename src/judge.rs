@@ -266,6 +266,15 @@ fn for_user(kind: &str, what: &str, files: &[(String, String)]) -> Option<&'stat
     let touches = |text: &str| own.iter().any(|each| text.contains(each));
     (kind == "run" && texts.into_iter().any(touches))
         .then_some("this can change the rules of koppi")
+        .or_else(|| {
+            // An agent that may only ask an MCP server for something could say yes to itself here.
+            let says_yes = |text: &str| {
+                let is_yes = |word: &str| word.to_ascii_lowercase().starts_with("approve");
+                text.contains("mcpd") || words(text).into_iter().any(is_yes)
+            };
+            let mut texts = files.iter().map(|(_, text)| text.as_str()).chain([what]);
+            (kind == "run" && texts.any(says_yes)).then_some("this can approve something for you")
+        })
 }
 
 /// The words of a command that can be files.
@@ -814,13 +823,14 @@ mod tests {
 
     #[test]
     fn no_model_gives_secrets_or_changes_the_rules() {
-        for kind in ["pass", "token", "file", "mail", "web", "do", "other"] {
+        for kind in ["pass", "token", "file", "mail", "web", "mcp", "do", "other"] {
             assert!(for_user(kind, "x", &[]).is_some(), "{kind}");
         }
         assert!(for_user("net", "*", &[]).is_some());
         assert!(for_user("net", "crates.io", &[]).is_none());
         assert!(for_user("run", "./build.sh install", &[]).is_none());
         assert!(for_user("run", "koppi allow 2", &[]).is_some());
+        assert!(for_user("run", "shop 'approve' pay-1", &[]).is_some());
         let script = [("a.sh".into(), "echo > ~/.config/koppi/judge.md".into())];
         assert!(for_user("run", "./a.sh", &script).is_some());
     }

@@ -11,6 +11,7 @@
 //! repos = ["me/shop-docs"]                 # of GitHub, besides its own
 //! mail = ["me@example.org"]                # accounts to read. "*" is all
 //! browser = ["me@example.org"]             # profiles of web3. "none" is one without logins
+//! mcp = ["shop/orders:read"]               # what an MCP server outside gives: its name, and a right of its own
 //! commands = ["./build.sh install"]        # run outside, in the directory of the project
 //! clipboard = true                         # puts text into the clipboard of the computer
 //! vm = true                                # a virtual machine, not only a container
@@ -20,7 +21,7 @@
 use crate::net::opens;
 
 /// The name of a list in the file, and of the same right in a question.
-const LISTS: [(&str, &str); 10] = [
+const LISTS: [(&str, &str); 11] = [
     ("hosts", "net"),
     ("passwords", "pass"),
     ("logins", "token"),
@@ -30,6 +31,7 @@ const LISTS: [(&str, &str); 10] = [
     ("repos", "repo"),
     ("mail", "mail"),
     ("browser", "web"),
+    ("mcp", "mcp"),
     ("commands", "run"),
 ];
 
@@ -62,6 +64,8 @@ pub struct Rights {
     pub mail: Vec<String>,
     /// Profiles of `web3`.
     pub web: Vec<String>,
+    /// `server/right`. The server knows what its right means, and `*` at the end is all that begins so.
+    pub mcp: Vec<String>,
     /// Files of the computer, as `~/path` or `/path`.
     pub file: Vec<String>,
     /// Commands that run outside, word for word.
@@ -192,6 +196,7 @@ impl Rights {
             "net" => &mut self.net,
             "mail" => &mut self.mail,
             "web" => &mut self.web,
+            "mcp" => &mut self.mcp,
             "token" => &mut self.token,
             "repo" => &mut self.repo,
             "file" => &mut self.file,
@@ -221,6 +226,12 @@ impl Rights {
                 };
                 return list.iter().any(|each| each == "*" || each == rest);
             }
+            "mcp" => {
+                return self.mcp.iter().any(|each| match each.strip_suffix('*') {
+                    Some(start) => rest.starts_with(start),
+                    None => each == rest,
+                });
+            }
             // `github` is for each account of it.
             "token" => {
                 let provider = rest.split('/').next().unwrap_or_default();
@@ -237,6 +248,12 @@ impl Rights {
                 .is_some_and(|rest| rest.starts_with('/')),
             None => each == rest,
         })
+    }
+
+    /// What the MCP server `name` has to know: its own rights, without its name.
+    pub fn grants(&self, name: &str) -> Vec<String> {
+        let own = |each: &String| Some(each.strip_prefix(name)?.strip_prefix('/')?.to_owned());
+        self.mcp.iter().filter_map(own).collect()
     }
 
     /// The account for `tokenhub lease github` in a koppi: the one that the rights name, not the one
@@ -441,6 +458,21 @@ fn values(key: &str, text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// The name of an MCP server, which is also that of its socket: never a path.
+pub fn is_server(name: &str) -> bool {
+    let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    !name.is_empty() && name.len() <= 40 && name.chars().all(fine)
+}
+
+/// `server/right`. The name of the server is always there in full.
+pub fn is_grant(text: &str) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || "/._-@+:".contains(c);
+    text.split_once('/').is_some_and(|(server, own)| {
+        let start = own.strip_suffix('*').unwrap_or(own);
+        is_server(server) && !own.is_empty() && start.chars().all(fine)
+    })
+}
+
 fn check(key: &str, value: &str) -> Result<(), String> {
     check_value(value)?;
     let is_clean = |path: &str| {
@@ -450,6 +482,7 @@ fn check(key: &str, value: &str) -> Result<(), String> {
     };
     let fine = match key {
         "see" | "change" => value.strip_prefix("~/dev/").is_some_and(is_clean),
+        "mcp" => is_grant(value),
         "file" => value
             .strip_prefix("~/")
             .or_else(|| value.strip_prefix('/'))
@@ -457,6 +490,7 @@ fn check(key: &str, value: &str) -> Result<(), String> {
         _ => true,
     };
     fine.then_some(()).ok_or_else(|| match key {
+        "mcp" => format!("{value:?} is not a right of an MCP server, such as shop/orders:read"),
         "file" => format!("{value:?} is not a full path, such as ~/.config/shop/key"),
         _ => format!("{value:?} is not a project, such as ~/dev/shop"),
     })
@@ -607,6 +641,23 @@ internet = false
         assert_eq!(rights.account("github"), "github/me");
         assert_eq!(rights.account("google"), "google");
         assert_eq!(rights.account("claude"), "claude");
+    }
+
+    #[test]
+    fn a_server_gets_its_own_rights_only() {
+        let rights = Rights::of("mcp = [\"shop/a:read\", \"shop/b:*\", \"shop-2/c\"]").unwrap();
+        assert_eq!(rights.grants("shop"), ["a:read", "b:*"]);
+        assert_eq!(rights.grants("shop-2"), ["c"]);
+        assert!(rights.grants("sho").is_empty() && rights.tight().mcp.is_empty());
+        assert!(rights.has("mcp", "shop/a:read") && rights.has("mcp", "shop/b:pay"));
+        for no in ["shop/a:pay", "shop/a", "shop/bc:read", "shop-2/cd"] {
+            assert!(!rights.has("mcp", no), "{no}");
+        }
+        for wrong in [
+            "*", "shop", "shop/", "sh*/a", "../a/b", "Shop/a", "shop/a b", "shop/*/a",
+        ] {
+            assert!(add("", "mcp", wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

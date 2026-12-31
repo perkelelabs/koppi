@@ -86,6 +86,7 @@ In a koppi:
   koppi ask --always <...>       the same, and propose to allow it for good: the user says so with one
                                  key. Also read|write <project> and clipboard
   koppi ask --session <...>      the same, and propose to allow it until this koppi ends
+  koppi mcp <server>             an MCP server that runs outside, on stdin and stdout
   koppi rights                   what this koppi may use without a question
 
 A koppi has its project and the web. What else it gets without a question is in koppi.toml, in the
@@ -173,6 +174,7 @@ fn run(words: &[&str]) -> Result<()> {
         ["tool", program, args @ ..] => {
             isolate::use_tool(program, args).map(|code| std::process::exit(code))
         }
+        ["mcp", name] => isolate::mcp(name),
         ["clipboard", args @ ..] => clipboard::paste(args),
         ["copy", args @ ..] => clipboard::copy(args),
         ["rights"] if std::env::var_os("KOPPI").is_some() => isolate::ask(&["rights"]),

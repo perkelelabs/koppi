@@ -113,6 +113,31 @@ pub fn join(unix: UnixStream, tcp: TcpStream, sent: impl Fn(u64) + Send + 'stati
     let _ = there.join();
 }
 
+/// Copies both ways until `there` is done. An end of `here` goes on as one, and the answers still come.
+pub fn pipe(
+    mut from_here: impl Read + Send + 'static,
+    mut to_here: impl Write,
+    there: UnixStream,
+) -> std::io::Result<()> {
+    there.set_read_timeout(None)?;
+    let mut to_there = there.try_clone()?;
+    // Not joined: a terminal gives no end.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut from_here, &mut to_there);
+        let _ = to_there.shutdown(Shutdown::Write);
+    });
+    let mut from_there = there;
+    let mut part = vec![0; 1 << 16];
+    loop {
+        let size = from_there.read(&mut part)?;
+        if size == 0 {
+            return Ok(());
+        }
+        to_here.write_all(&part[..size])?;
+        to_here.flush()?;
+    }
+}
+
 /// The connection to the model. The log gets what the model says and which tools it calls, from
 /// its answers: the koppi can write anything into its questions.
 pub fn model(unix: UnixStream, tcp: TcpStream, log: &Arc<Log>) -> Option<()> {

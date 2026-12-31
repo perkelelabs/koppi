@@ -64,6 +64,8 @@ const AGENTLEMAN: &str = r#"#!/bin/sh
 [ "$1" = launch ] && { shift 2; exec "$@"; }
 exec koppi tool agentleman "$@"
 "#;
+/// Static programs that koppis get: the command lines of MCP servers, which reach theirs with `koppi mcp`.
+const CLIENTS: &str = ".local/share/mcpd/bin";
 /// An answer is a secret, not a file.
 const LONGEST: u64 = 1 << 20;
 /// A question that nobody answered.
@@ -913,6 +915,18 @@ fn start(
             .map_err(failed)?;
     }
 
+    // The command lines of MCP servers. None takes the place of one of the image or of koppi: those of koppi are first.
+    for file in fs::read_dir(home.join(CLIENTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let to = tools.join(file.file_name());
+        if !to.exists() && file.metadata().is_ok_and(|data| data.is_file()) {
+            fs::copy(file.path(), to).map_err(failed)?;
+        }
+    }
+
     // Below those of Codex, so that osmosis has them too. Codex outside only looks in directories of a year.
     let talks = home.join(".codex/sessions/koppi").join(&name);
     if reach != Reach::Home {
@@ -1302,7 +1316,7 @@ fn whole_home(home: &Path, state: &Path, run: &Path) -> Result<Vec<Mount>> {
         private(&dir)?;
         put(dir, from, true);
     }
-    for name in [".config/koppi", ".local/share/koppi"] {
+    for name in [".config/koppi", ".local/share/koppi", ".local/share/mcpd"] {
         let dir = home.join(name);
         if dir.exists() {
             put(dir.clone(), &dir, false);
@@ -2948,6 +2962,22 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
             }
             Err(why) => no(stream, why),
         },
+        ("mcp", name) => match server(all, name) {
+            Ok(there) => {
+                all.log.event("mcp", json!({ "to": name }));
+                stream.write_all(b"y").ok()?;
+                stream.set_read_timeout(None).ok()?;
+                let from = stream.try_clone().ok()?;
+                let end = stream.try_clone().ok()?;
+                let _ = net::pipe(from, stream, there);
+                // The one that still reads from the koppi ends too.
+                end.shutdown(std::net::Shutdown::Both).ok()
+            }
+            Err(why) => {
+                all.log.event("refused", json!({ "mcp": name, "why": why }));
+                no(stream, why)
+            }
+        },
         ("copy", size) => match copy(&mut stream, all, size) {
             Ok(size) => {
                 all.log.event("copy", json!({ "size": size }));
@@ -3004,6 +3034,38 @@ fn copy(stream: &mut UnixStream, all: &Outside, size: &str) -> Result<usize> {
         .map_err(|err| format!("the text did not come: {err}"))?;
     clipboard::write(&data)?;
     Ok(size)
+}
+
+/// An MCP server of the computer. It hears first, from here, which project calls and what that one may, so the koppi cannot say
+/// it. What a right means is for the server.
+fn server(all: &Outside, name: &str) -> Result<UnixStream> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    server_in(&Path::new(&dir).join("mcpd"), all, name)
+}
+
+fn server_in(dir: &Path, all: &Outside, name: &str) -> Result<UnixStream> {
+    if !rights::is_server(name) {
+        return Err(format!("{name:?} is no name of an MCP server"));
+    }
+    let mut there = UnixStream::connect(dir.join(format!("{name}.sock")))
+        .map_err(|_| format!("the MCP server {name} does not run on this computer"))?;
+    let dev = home()?.join("dev");
+    let project = Path::new(&all.project);
+    let project = project.strip_prefix(dev).unwrap_or(project);
+    let caller = json!({ "method": "caller", "params": {
+        "project": project.to_string_lossy(), "grants": all.rights()?.grants(name),
+    } });
+    there
+        .write_all(format!("{caller}\n").as_bytes())
+        .map_err(|err| format!("{name}: {err}"))?;
+    Ok(there)
+}
+
+/// Inside a koppi: an MCP server outside, on stdin and stdout.
+pub fn mcp(name: &str) -> Result<()> {
+    let mut stream = net::outside(&format!("mcp {name}")).ok_or("this is not in a koppi")?;
+    wait(&mut stream)?;
+    net::pipe(std::io::stdin(), std::io::stdout(), stream).map_err(|err| err.to_string())
 }
 
 /// `mailbox` or `web3` for the koppi.
@@ -3276,6 +3338,7 @@ fn check_right(key: &str, value: &str) -> Result<()> {
         "repo" => git::repository(value).is_some(),
         "token" => lease(value).map(|_| true)?,
         "mail" | "web" => value == "*" || check_name(value).is_ok(),
+        "mcp" => rights::is_grant(value),
         "pass" => !value.is_empty() && check_name(value.trim_end_matches("/*")).is_ok(),
         "see" | "change" => home()?.join("dev").join(value).is_dir(),
         "run" => !value.is_empty(),
@@ -3285,6 +3348,7 @@ fn check_right(key: &str, value: &str) -> Result<()> {
         "net" => "this is no address, such as example.org".into(),
         "repo" => "this is no repository, such as owner/name".into(),
         "see" | "change" => "this is no project below ~/dev".into(),
+        "mcp" => "this is no right of an MCP server, such as shop/orders:read".into(),
         _ => "this cannot be given".into(),
     })
 }
@@ -3647,6 +3711,14 @@ fn answer(stream: &mut UnixStream, all: &Outside, who: &str, text: &str) -> Resu
         }
         return Ok(format!("{repository} is open\n").into_bytes());
     }
+    if name == "mcp" {
+        check_right(name, rest)?;
+        if !rights.has(name, rest) {
+            wait_for_yes(stream, all, name, rest, plea)?;
+            all.give(name, rest, false)?;
+        }
+        return Ok(format!("{rest} is open from the next connection\n").into_bytes());
+    }
     if name == "file" {
         check_path(rest)?;
         if !rights.has(name, rest) && all.allowed(name, rest).is_none() {
@@ -3907,7 +3979,17 @@ fn wait_for_yes(
         Some(Said::Gone) => Err("its files changed after the question: ask again".into()),
         // A right is for the whole koppi, a secret for one command.
         Some(Said::Yes)
-            if !["net", "repo", "mail", "web", "see", "change", "clipboard"].contains(&name)
+            if ![
+                "net",
+                "repo",
+                "mail",
+                "web",
+                "mcp",
+                "see",
+                "change",
+                "clipboard",
+            ]
+            .contains(&name)
                 && asked.used.swap(true, Ordering::Relaxed) =>
         {
             Err("another command got the answer: ask again".into())
@@ -4185,6 +4267,14 @@ fn meaning(name: &str, rest: &str) -> String {
             .into(),
         "web" if rest == "none" => "It gets a browser without any of your logins.".into(),
         "web" => "It gets a browser with the logins of this profile, and can do on those sites what you can.".into(),
+        "mcp" => {
+            let (server, own) = rest.split_once('/').unwrap_or((rest, ""));
+            let all = if own.ends_with('*') { " and all that begins so" } else { "" };
+            format!(
+                "It can do with the program {server} on this computer what {server} lets one with the right\n\
+                 {own}{all} do. What needs your own yes there still asks you."
+            )
+        }
         "run" => "This runs outside of the koppi with all your rights, also the files of the project that it\n\
                   uses, which the agent can write."
             .into(),
@@ -4211,6 +4301,7 @@ fn explain(home: &Path, text: &str) -> String {
         "pass" => format!("get the password {rest}"),
         "mail" => format!("read the mail of {rest}"),
         "web" => format!("use the browser profile {rest}"),
+        "mcp" => format!("use {rest}"),
         "see" => format!("read the project ~/dev/{rest}"),
         "change" => format!("read and change the project ~/dev/{rest}"),
         "clipboard" => "put text into your clipboard".into(),
@@ -4536,7 +4627,7 @@ fn choices(text: &str, session: Option<&str>, always: Option<&str>) -> String {
     let mut out = String::new();
     if can_once(text) {
         let until = match name {
-            "net" | "repo" | "mail" | "web" | "clipboard" => "until this koppi ends",
+            "net" | "repo" | "mail" | "web" | "mcp" | "clipboard" => "until this koppi ends",
             _ => "this one time",
         };
         out += &format!("  y      yes, {until}\n");
@@ -5515,6 +5606,41 @@ mod tests {
             session: Mutex::default(),
             asked: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn a_server_hears_first_who_calls() {
+        let dir = std::env::temp_dir().join(format!("koppi-mcp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let all = outside(&dir);
+        all.give("mcp", "shop/a:read", false).unwrap();
+        all.give("mcp", "bank/b:pay", false).unwrap();
+        let listener = UnixListener::bind(dir.join("shop.sock")).unwrap();
+        let there = server_in(&dir, &all, "shop").unwrap();
+        let (mut agent, koppi) = UnixStream::pair().unwrap();
+        let from = koppi.try_clone().unwrap();
+        let pipe = std::thread::spawn(move || net::pipe(from, koppi, there));
+        agent.write_all(b"{\"method\":\"caller\"}\n").unwrap();
+        agent.shutdown(std::net::Shutdown::Write).unwrap();
+        let (mut own, _) = listener.accept().unwrap();
+        let mut text = String::new();
+        own.read_to_string(&mut text).unwrap();
+        let mut lines = text.lines();
+        let first: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(first["method"], "caller");
+        assert_eq!(first["params"]["grants"], json!(["a:read"]));
+        assert_eq!(lines.next(), Some("{\"method\":\"caller\"}"));
+        // What the koppi ended does not end the answer.
+        own.write_all(b"done").unwrap();
+        drop(own);
+        let mut text = String::new();
+        pipe.join().unwrap().unwrap();
+        agent.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "done");
+        for wrong in ["../shop", "", "other", "shop.sock"] {
+            assert!(server_in(&dir, &all, wrong).is_err(), "{wrong}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
