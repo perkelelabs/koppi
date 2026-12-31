@@ -569,13 +569,16 @@ pub fn run(words: &[&str]) -> Result<()> {
         Ok::<_, String>(file)
     });
     let _lock = lock.transpose()?;
+    // The remains of a koppi with the same number.
+    let _ = fs::remove_dir_all(&run);
+    // After an error. When the one that answers is there, it needs the directory until it has ended the koppi.
     let clean = || {
-        // The remains of a koppi with the same number. Later only an error: after the start, the one that answers does this.
-        let _ = fs::remove_dir_all(&run);
+        if !run.join(CONTROL).exists() {
+            let _ = fs::remove_dir_all(&run);
+        }
     };
     if rights.has_systemd() {
         if let Some(live) = find(LIVE, &project_text) {
-            clean();
             let done = come(&home, &project, reach, &rights, &own, &run, &live, command);
             clean();
             if done != Err(ENDS.to_owned()) {
@@ -588,7 +591,6 @@ pub fn run(words: &[&str]) -> Result<()> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    clean();
     let done = start(&home, &project, reach, &rights, &own, &run, command);
     clean();
     done
@@ -620,7 +622,7 @@ fn find(file: &str, project: &str) -> Option<Live> {
 
 /// In the directory of a koppi with systemd, when it is ready for more agents.
 const LIVE: &str = "live.json";
-/// The name of the same file from the end of its last agent until nothing of the koppi is left.
+/// The name of the same file until it is ready, and from the end of its last agent until nothing of the koppi is left.
 const ENDING: &str = "ending.json";
 /// What a koppi sees, to tell one that comes later when that changed.
 const SHAPE: &str = "shape";
@@ -1038,10 +1040,16 @@ fn start(
         }
     };
 
-    // The one that answers stays outside. This process becomes podman, so that signals, the
-    // terminal and the exit code are those of the command.
     let host = host_name(&machine_name(), &home.to_string_lossy(), &project_text);
     let container = format!("koppi-{host}-{}", std::process::id());
+    if first == First::Systemd {
+        // When this start breaks off, the next one waits until nothing is left of it.
+        let live = json!({ "project": project_text, "container": container });
+        fs::write(run.join(ENDING), live.to_string()).map_err(|err| err.to_string())?;
+    }
+
+    // The one that answers stays outside. This process becomes podman, so that signals, the
+    // terminal and the exit code are those of the command.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let log = logs.join(format!("{}-{own}.jsonl", now.unwrap_or_default().as_secs()));
     // An error in it shows here, and not in the one that answers.
@@ -1125,10 +1133,7 @@ fn start(
         drop(lock);
         wait_until_ready(&container, ids.uid)?;
         fs::write(run.join(SHAPE), shape(project, reach, rights))
-            .and_then(|()| {
-                let live = json!({ "project": project_text, "container": container });
-                fs::write(run.join(LIVE), live.to_string())
-            })
+            .and_then(|()| fs::rename(run.join(ENDING), run.join(LIVE)))
             .map_err(|err| format!("{}: {err}", run.display()))?;
         eprintln!("koppi: with systemd, and without a log of each program");
         return go_in(
@@ -2534,6 +2539,8 @@ struct Outside {
     /// With systemd, more agents can come.
     has_systemd: bool,
     agents: Mutex<Agents>,
+    /// The start came to its end.
+    was_live: AtomicBool,
     /// The agents that wait for the question with this number.
     askers: Mutex<HashMap<u32, Vec<String>>>,
     log: Arc<Log>,
@@ -2574,7 +2581,8 @@ impl Outside {
         let gone: Vec<Arc<Agent>> = gone;
         if agents.is_closed {
             // From now on a new agent waits for the end, and then starts a new koppi.
-            let _ = fs::rename(self.run.join(LIVE), self.run.join(ENDING));
+            let was_live = fs::rename(self.run.join(LIVE), self.run.join(ENDING)).is_ok();
+            self.was_live.store(was_live, Ordering::Relaxed);
         }
         for agent in gone {
             if !self.has_systemd {
@@ -2796,6 +2804,7 @@ pub fn answers(
         dir,
         project: project.to_owned(),
         has_systemd,
+        was_live: AtomicBool::new(false),
         agents: Mutex::new(Agents {
             here: vec![first.clone()],
             agy: first.is_agy().then(std::time::SystemTime::now),
@@ -2848,7 +2857,7 @@ pub fn answers(
             .status();
     };
     remove();
-    if has_systemd && !all.run.join(ENDING).exists() {
+    if has_systemd && !all.was_live.load(Ordering::Relaxed) {
         // The start broke off, and podman could still be about to make the container.
         std::thread::sleep(Duration::from_secs(3));
         remove();
@@ -5493,6 +5502,7 @@ mod tests {
             project: "/home/me/dev/shop".into(),
             container: "koppi-1".into(),
             has_systemd: true,
+            was_live: AtomicBool::new(false),
             agents: Mutex::default(),
             askers: Mutex::default(),
             log: Arc::new(log),
