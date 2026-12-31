@@ -162,6 +162,17 @@ timers, `journalctl` and the limits of a service (`MemoryMax`) work. It needs an
   `hostname` do not work, and systemd leaves out `PrivateTmp`, `ProtectSystem` and the like of a service **without saying so**.
 - `vm = true` wins over it.
 
+**One koppi for all agents of a directory.** The next `koppi` in the same directory brings its agent into the one that runs, so they
+share services, `localhost` and what is installed. It ends with its last agent.
+
+- Each agent has its own terminal and exit code, and its questions come into its own conversation. A question whose agent is gone shows
+  in all of them.
+- **The agents are not apart from each other**: each can read the logins of the others and end them. Codex and agy use the login of the
+  first agent that brought one, Claude its own.
+- What you allow "until this koppi ends", the limits and `koppi kill`, also the one in pytty, are for all agents of it.
+- A change of `read`, `write` or of the projects counts when all agents ended. An agent that comes in between is told so.
+- When a terminal closes, its agent ends, but what it started in the background goes on until the koppi ends.
+
 ## A virtual machine
 
 A container has the kernel of the host, and a hole in that kernel is a way out. For code that nobody knows, a koppi can be a

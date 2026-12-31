@@ -204,6 +204,16 @@ pub fn listen(models: &[u16]) -> Result<(), String> {
     Ok(())
 }
 
+/// Inside: the ports of the models of an agent that came later. One that is taken leads there already.
+pub fn listen_more(models: &[u16]) {
+    for port in models {
+        let port = *port;
+        if let Ok(model) = TcpListener::bind(("127.0.0.1", port)) {
+            std::thread::spawn(move || serve(&model, move |tcp| model_client(tcp, port)));
+        }
+    }
+}
+
 fn serve(listener: &TcpListener, client: impl Fn(TcpStream) -> Option<()> + Copy + Send + 'static) {
     for stream in listener.incoming().flatten() {
         std::thread::spawn(move || client(stream));
@@ -212,11 +222,18 @@ fn serve(listener: &TcpListener, client: impl Fn(TcpStream) -> Option<()> + Copy
 
 /// The way out of the koppi: its socket, or port 1 of vsock in a virtual machine, where the socket
 /// is only a file.
+///
+/// It says first which agent asks, for a koppi with more than one. This is only to show the question in the right
+/// place: agents of one koppi are not apart.
 pub fn way_out() -> std::io::Result<UnixStream> {
-    match UnixStream::connect(super::isolate::ASK) {
+    let mut stream = match UnixStream::connect(super::isolate::ASK) {
         Err(err) if Path::new("/dev/vsock").exists() => vsock().map_err(|_| err),
         other => other,
+    }?;
+    if let Ok(agent) = std::env::var(super::isolate::AGENT) {
+        stream.write_all(format!("agent {agent}\n").as_bytes())?;
     }
+    Ok(stream)
 }
 
 /// A stream of vsock has the same calls as one of Unix.

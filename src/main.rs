@@ -167,6 +167,9 @@ fn run(words: &[&str]) -> Result<()> {
         ["log", project, "--follow"] => isolate::log(Some(project), true),
         ["kill", name] => isolate::stop(name),
         ["ports", model] => isolate::ports(model),
+        ["ports", "--more", model] => isolate::more_ports(model),
+        ["enter", model, command @ ..] if !command.is_empty() => isolate::enter(model, command),
+        ["gone", agent, process] => isolate::gone(agent, process),
         ["tool", program, args @ ..] => {
             isolate::use_tool(program, args).map(|code| std::process::exit(code))
         }

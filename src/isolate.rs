@@ -23,6 +23,8 @@ use crate::{clipboard, entry, git, judge, net, tools};
 
 type Result<T> = std::result::Result<T, String>;
 
+/// The variable with the name of an agent in its koppi.
+pub const AGENT: &str = "KOPPI_AGENT";
 /// Where a koppi has the socket for its questions.
 pub const ASK: &str = "/run/koppi/ask";
 /// What a project may have: in its directory, and in those above it. The koppi sees it and cannot change it.
@@ -553,12 +555,70 @@ pub fn run(words: &[&str]) -> Result<()> {
     }
     let own = own_name();
     let run = questions()?.join(&own);
-    // The remains of a koppi with the same number.
-    let _ = fs::remove_dir_all(&run);
-    let done = start(&home, &project, reach, &rights, &own, &run, command);
-    // Only an error comes back. After the start, the one that answers does this.
-    let _ = fs::remove_dir_all(&run);
-    done
+    // Two agents that start at the same time come to one koppi. The lock ends as this process becomes podman.
+    let lock = rights.has_systemd().then(|| {
+        let name = format!("lock{}", claude_name(&project_text));
+        let file = fs::File::create(questions()?.join(name)).map_err(|err| err.to_string())?;
+        file.lock().map_err(|err| format!("the lock: {err}"))?;
+        Ok::<_, String>(file)
+    });
+    let _lock = lock.transpose()?;
+    let live = rights.has_systemd().then(|| find_live(&project_text));
+    let go = |live: Option<&Live>| {
+        // The remains of a koppi with the same number.
+        let _ = fs::remove_dir_all(&run);
+        let done = start(&home, &project, reach, &rights, &own, &run, live, command);
+        // Only an error comes back. After the start, the one that answers does this.
+        let _ = fs::remove_dir_all(&run);
+        done
+    };
+    match live.flatten() {
+        Some(live) => match go(Some(&live)) {
+            // Its last agent went away just now.
+            Err(why) if why == ENDS => go(None),
+            other => other,
+        },
+        None => go(None),
+    }
+}
+
+/// A koppi that takes no more agents.
+const ENDS: &str = "this koppi ends";
+
+/// A koppi with systemd that runs in the same directory.
+struct Live {
+    run: PathBuf,
+    container: String,
+}
+
+fn find_live(project: &str) -> Option<Live> {
+    let dirs = fs::read_dir(questions().ok()?).ok()?.flatten();
+    dirs.filter_map(|dir| {
+        let text = fs::read_to_string(dir.path().join(LIVE)).ok()?;
+        let live: Value = serde_json::from_str(&text).ok()?;
+        // Nobody listens on the socket of one that ended badly.
+        UnixStream::connect(dir.path().join(CONTROL)).ok()?;
+        (live["project"] == project).then(|| Live {
+            run: dir.path(),
+            container: live["container"].as_str().unwrap_or_default().to_owned(),
+        })
+    })
+    .next()
+}
+
+/// In the directory of a koppi with systemd, when it is ready for more agents.
+const LIVE: &str = "live.json";
+/// What a koppi sees, to tell one that comes later when that changed.
+const SHAPE: &str = "shape";
+
+fn shape(mounts: &[Mount], run: &Path) -> String {
+    let mut lines: Vec<String> = mounts
+        .iter()
+        .filter(|mount| !Path::new(&mount.from).starts_with(run))
+        .map(|mount| format!("{} {} {}\n", mount.from, mount.to, mount.writes))
+        .collect();
+    lines.sort_unstable();
+    lines.concat()
 }
 
 fn machine_name() -> String {
@@ -573,7 +633,10 @@ fn own_name() -> String {
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    format!("{host}-{}", std::process::id())
+    // A koppi can live longer than the process that made it, whose number can come again.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let seconds = now.unwrap_or_default().as_secs();
+    format!("{host}-{}-{seconds}", std::process::id())
 }
 
 /// The homes of the koppis were in `box` before. A koppi of then still runs with the old path, so a link stays.
@@ -588,6 +651,8 @@ fn move_homes(home: &Path) -> Result<()> {
         .map_err(|err| format!("{}: {err}", old.display()))
 }
 
+/// Starts a koppi with this agent, or brings the agent to the one that is `live`.
+#[allow(clippy::too_many_arguments)]
 fn start(
     home: &Path,
     project: &Path,
@@ -595,6 +660,7 @@ fn start(
     rights: &Rights,
     own: &str,
     run: &Path,
+    live: Option<&Live>,
     command: &[&str],
 ) -> Result<()> {
     let project_text = project.to_string_lossy().into_owned();
@@ -655,7 +721,9 @@ fn start(
     }
     let login = run.join("login");
     private(&login)?;
-    copy_logins(home, run);
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+    let has_agy = std::env::var_os("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").is_some();
+    copy_logins(home, run, codex_home.as_deref(), has_agy);
 
     // What tyttyy looks for, see `show_session`.
     let sessions = run.join("sessions");
@@ -752,10 +820,12 @@ fn start(
     if let Some(dir) = std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR") {
         let from = Path::new(&dir).join(".credentials.json");
         if from.exists() {
-            fs::copy(&from, login.join(".credentials.json"))
+            let own_login = login.join(own);
+            private(&own_login)?;
+            fs::copy(&from, own_login.join(".credentials.json"))
                 .map_err(|err| format!("the login: {err}"))?;
         }
-        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", LOGIN);
+        set("CLAUDE_SECURESTORAGE_CONFIG_DIR", &format!("{LOGIN}/{own}"));
     }
     // The settings of git in the home are not there.
     for (key, names) in [
@@ -814,7 +884,54 @@ fn start(
     }
     let short = project.file_name().unwrap_or_default().to_string_lossy();
     set("KOPPI", &short);
+    set(AGENT, own);
     set("KOPPI_TMP", &shared.to_string_lossy());
+
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let model = model_ports();
+    // The name of the command, so that a terminal knows an agent. Podman does not use these.
+    podman_command
+        .arg0(command[0])
+        .env("CLAUDE_CONFIG_DIR", &view)
+        .env("TYTTYY_CONTROL", run.join(CONTROL));
+    let enter = |podman_command: &mut Command, container: &str| {
+        podman_command
+            .args(exec(container, &project_text, ids, tty, &env))
+            .args(["/run/koppi/bin/koppi", "enter", &model])
+            .args(command);
+        // An error from here on ends this process, and the one that answers sees that.
+        Err(format!("podman: {}", podman_command.exec()))
+    };
+    if let Some(live) = live {
+        join(
+            live,
+            own,
+            run,
+            command,
+            &model,
+            codex_home.as_deref(),
+            has_agy,
+        )?;
+        if fs::read_to_string(live.run.join(SHAPE)).ok() != Some(shape(&mounts, run)) {
+            eprintln!(
+                "koppi: the directories of this koppi changed since it started: they count when all agents of it ended"
+            );
+        }
+        if !model.is_empty() {
+            let user = format!("--user={}:{}", ids.uid, ids.gid);
+            let ports = ["/run/koppi/bin/koppi", "ports", "--more", &model];
+            let done = Command::new("podman")
+                .args(["exec", "--detach", &user, &live.container])
+                .args(ports)
+                .stdout(Stdio::null())
+                .status();
+            if !done.is_ok_and(|status| status.success()) {
+                return Err("the ports of the model did not open in the koppi".into());
+            }
+        }
+        eprintln!("koppi: in the koppi that runs here already");
+        return enter(&mut podman_command, &live.container);
+    }
 
     // The one that answers stays outside. This process becomes podman, so that signals, the
     // terminal and the exit code are those of the command.
@@ -830,7 +947,6 @@ fn start(
             "runtime": runtime, "exec_log": first == First::Koppi,
         }),
     );
-    let model = model_ports();
     Command::new(&program)
         .args([
             "answers",
@@ -854,12 +970,6 @@ fn start(
         .process_group(0)
         .spawn()
         .map_err(|err| format!("the answers: {err}"))?;
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    podman_command
-        // The name of the command, so that a terminal knows an agent. Podman does not use these.
-        .arg0(command[0])
-        .env("CLAUDE_CONFIG_DIR", &view)
-        .env("TYTTYY_CONTROL", run.join(CONTROL));
     // What is the agent's comes with it, and not to systemd.
     let (own_tty, own_env) = match first {
         First::Koppi => (tty, env.as_slice()),
@@ -916,14 +1026,18 @@ fn start(
             .args(["/run/koppi/bin/koppi", "boot", &ids.uid.to_string()])
             .arg(home)
             .args([&project_text, &model]);
-        boot_outside(create, &container, ids.uid)?;
+        quiet(create)?;
+        // The container has its places. The start of systemd is not to stop other koppis.
         drop(lock);
+        wait_until_ready(&container, ids.uid)?;
+        fs::write(run.join(SHAPE), shape(&mounts, run))
+            .and_then(|()| {
+                let live = json!({ "project": project_text, "container": container });
+                fs::write(run.join(LIVE), live.to_string())
+            })
+            .map_err(|err| format!("{}: {err}", run.display()))?;
         eprintln!("koppi: with systemd, and without a log of each program");
-        podman_command
-            .args(exec(&container, &project_text, ids, tty, &env))
-            .args(command);
-        // An error from here on ends this process, and then the one that answers removes the container.
-        return Err(format!("podman: {}", podman_command.exec()));
+        return enter(&mut podman_command, &container);
     }
     podman_command
         .args(["/run/koppi/bin/koppi", "inside"])
@@ -935,20 +1049,57 @@ fn start(
     Err(format!("podman: {}", podman_command.exec()))
 }
 
-/// Starts the container of a koppi with systemd, and waits until the agent can come.
-fn boot_outside(create: &mut Command, container: &str, uid: u32) -> Result<()> {
-    let run = |command: &mut Command| {
-        let out = command
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| format!("podman: {err}"))?;
-        let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        out.status.success().then_some(()).ok_or(said)
+/// Asks the one that answers for `live` to take this agent too.
+fn join(
+    live: &Live,
+    own: &str,
+    run: &Path,
+    command: &[&str],
+    model: &str,
+    codex: Option<&Path>,
+    has_agy: bool,
+) -> Result<()> {
+    // The koppi can write to the directory of the logins. A new name there follows no link of it.
+    let login = run.join("login").join(own);
+    if login.exists() {
+        fs::rename(&login, live.run.join("login").join(own))
+            .map_err(|err| format!("the login: {err}"))?;
+    }
+    let request = json!({
+        "do": "join", "agent": own, "pid": std::process::id(), "command": command, "model": model,
+        "codex": codex, "agy": has_agy,
+    });
+    let ask = || -> std::io::Result<String> {
+        let mut stream = UnixStream::connect(live.run.join(CONTROL))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.write_all(format!("{request}\n").as_bytes())?;
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer)?;
+        Ok(answer)
     };
-    run(create)?;
+    let answer: Value = serde_json::from_str(&ask().unwrap_or_default()).unwrap_or_default();
+    match answer["error"].as_str() {
+        _ if answer["done"] == true => Ok(()),
+        Some(why) if why != ENDS => Err(format!("the koppi that runs here: {why}")),
+        _ => Err(ENDS.into()),
+    }
+}
+
+/// Runs podman without showing anything. Its error has what it said.
+fn quiet(command: &mut Command) -> Result<()> {
+    let out = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("podman: {err}"))?;
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    out.status.success().then_some(()).ok_or(said)
+}
+
+/// Waits until systemd and the ports of a new koppi are there for the agent.
+fn wait_until_ready(container: &str, uid: u32) -> Result<()> {
     let ready = ["exec", "--user=0:0", container, "/run/koppi/bin/koppi"];
     let mut command = Command::new("podman");
-    run(command.args(ready).args(["ready", &uid.to_string()])).map_err(|why| {
+    quiet(command.args(ready).args(["ready", &uid.to_string()])).map_err(|why| {
         // Only while it is there, and mostly what the first process said before it ended.
         let logs = Command::new("podman").args(["logs", container]).output();
         let logs = logs.map(|out| String::from_utf8_lossy(&out.stderr).trim().to_owned());
@@ -1409,10 +1560,9 @@ fn numbers(ports: &str) -> Vec<u16> {
 const LOGIN: &str = "/run/koppi/login";
 
 /// Codex and agy have their login in a file, and tokenhub writes a new one there before it ends.
-fn copy_logins(home: &Path, run: &Path) {
-    let codex = std::env::var_os("CODEX_HOME").map(|dir| Path::new(&dir).join("auth.json"));
-    let agy = std::env::var_os("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        .map(|_| home.join(".gemini/antigravity-cli/antigravity-oauth-token"));
+fn copy_logins(home: &Path, run: &Path, codex: Option<&Path>, has_agy: bool) {
+    let codex = codex.map(|dir| dir.join("auth.json"));
+    let agy = has_agy.then(|| home.join(".gemini/antigravity-cli/antigravity-oauth-token"));
     for (from, name) in [(codex, "codex"), (agy, "agy")] {
         let Some(new) = from.and_then(|from| fs::read(from).ok()) else {
             continue;
@@ -1916,6 +2066,56 @@ pub fn ports(model: &str) -> Result<()> {
     }
 }
 
+/// In a koppi that ran already.
+pub fn more_ports(model: &str) -> Result<()> {
+    net::listen_more(&numbers(model));
+    loop {
+        std::thread::park();
+    }
+}
+
+/// An agent in a koppi with systemd: tells its number of a process there, and becomes the command.
+pub fn enter(model: &str, command: &[&str]) -> Result<()> {
+    let _ = net::outside(&format!("here {}", std::process::id()));
+    let end = Instant::now() + Duration::from_secs(10);
+    for port in numbers(model) {
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if Instant::now() > end {
+                return Err(format!("the port {port} of the model is closed"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let err = Command::new(command[0]).args(&command[1..]).exec();
+    eprintln!("koppi: {}: {err}", command[0]);
+    std::process::exit(127)
+}
+
+/// Ends an agent whose terminal closed, when the koppi goes on for others. Podman only ends its own side.
+pub fn gone(agent: &str, process: &str) -> Result<()> {
+    let number: i32 = process.parse().map_err(|_| "this is no process")?;
+    let own = format!("{AGENT}={agent}");
+    // The number could be that of another program by now.
+    let is_there = || {
+        fs::read(format!("/proc/{number}/environ")).is_ok_and(|all| {
+            all.split(|byte| *byte == 0)
+                .any(|each| each == own.as_bytes())
+        })
+    };
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGKILL] {
+        if number < 2 || !is_there() {
+            break;
+        }
+        // SAFETY: a plain call.
+        unsafe { libc::kill(number, signal) };
+        let end = Instant::now() + Duration::from_secs(2);
+        while is_there() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
 /// The files that count for a project: the one of the computer first, then that of ~/dev, its own last.
 ///
 /// A koppi of the home or of `~/dev` has a last file of its own: a right for it must not be one for all projects.
@@ -2195,6 +2395,54 @@ fn seed_claude(home: &Path, state: &Path, project: &str) -> Result<()> {
 
 // --- questions and answers ---
 
+#[derive(Default)]
+struct Agents {
+    here: Vec<Arc<Agent>>,
+    /// The last one went away, and the koppi ends.
+    is_closed: bool,
+    last: Option<Arc<Agent>>,
+}
+
+/// One agent of a koppi, as it is outside.
+struct Agent {
+    /// Also the name of its directory.
+    name: String,
+    /// The process that became podman.
+    pid: u32,
+    /// With its control socket, and what tyttyy looks for.
+    run: PathBuf,
+    command: Vec<String>,
+    model: Vec<u16>,
+    /// Codex talks to its model itself, with the login in this directory.
+    codex: Option<PathBuf>,
+    has_agy: bool,
+    start: std::time::SystemTime,
+    /// Its process in the koppi, as it says.
+    inner: AtomicU32,
+}
+
+impl Agent {
+    fn is_open(&self) -> bool {
+        // The same number could belong to another program later.
+        fs::read_to_string(format!("/proc/{}/comm", self.pid))
+            .is_ok_and(|name| ["podman", "koppi"].contains(&name.trim()))
+    }
+
+    /// After its end: what agy leaves in the home of the koppi goes to the one of the user.
+    fn keep(&self, project: &str) {
+        let Ok(home) = home() else {
+            return;
+        };
+        let is_apart = reach_of(&home.to_string_lossy(), project) != Ok(Reach::Home);
+        if is_apart && self.command.first().is_some_and(|name| name == "agy") {
+            let state = home
+                .join(".local/state/koppi/homes")
+                .join(claude_name(project));
+            keep_agy(&home, &state, project, self.start);
+        }
+    }
+}
+
 /// Outside, one for each koppi: takes its questions and waits for the user. Ends with the koppi.
 /// What the threads of the one that answers need.
 struct Outside {
@@ -2202,12 +2450,14 @@ struct Outside {
     /// Of this koppi: gone at its end.
     run: PathBuf,
     project: String,
-    model: Vec<u16>,
     container: String,
+    /// With systemd, more agents can come.
+    has_systemd: bool,
+    agents: Mutex<Agents>,
+    /// The agents that wait for the question with this number.
+    askers: Mutex<HashMap<u32, Vec<String>>>,
     log: Arc<Log>,
     has_trail: AtomicBool,
-    /// Codex talks to its model itself, with the login of the session.
-    is_codex: bool,
     has_browser: AtomicBool,
     /// The number of the next command of `tool`.
     tools: AtomicU32,
@@ -2222,6 +2472,111 @@ struct Outside {
 }
 
 impl Outside {
+    fn agents(&self) -> Vec<Arc<Agent>> {
+        self.agents
+            .lock()
+            .map(|agents| agents.here.clone())
+            .unwrap_or_default()
+    }
+
+    /// Takes away the agents that ended, and says whether one is left.
+    fn has_agents(self: &Arc<Self>) -> bool {
+        let Ok(mut agents) = self.agents.lock() else {
+            return false;
+        };
+        let (here, gone) = std::mem::take(&mut agents.here)
+            .into_iter()
+            .partition(|agent| agent.is_open());
+        agents.here = here;
+        agents.is_closed = agents.here.is_empty();
+        let gone: Vec<Arc<Agent>> = gone;
+        for agent in gone {
+            if self.has_systemd {
+                self.log.event("left", json!({ "agent": agent.name }));
+            }
+            if agents.is_closed {
+                // The end of the container comes first.
+                agents.last = Some(agent);
+                continue;
+            }
+            let all = self.clone();
+            std::thread::spawn(move || {
+                let inner = agent.inner.load(Ordering::Relaxed).to_string();
+                // Not as root, which cannot read the environment of others without SYS_PTRACE.
+                let _ = Command::new("podman")
+                    .args(["exec", "--user=agent", &all.container])
+                    .args(["/run/koppi/bin/koppi", "gone", &agent.name, &inner])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                agent.keep(&all.project);
+                // The one of the koppi stays until its end.
+                if agent.run != all.run {
+                    let _ = fs::remove_dir_all(&agent.run);
+                }
+                let _ = fs::remove_dir_all(all.run.join("login").join(&agent.name));
+            });
+        }
+        !agents.is_closed
+    }
+
+    /// One more agent, which [`join`] asks for.
+    fn take(self: &Arc<Self>, request: &Value) -> Result<()> {
+        if !self.has_systemd {
+            return Err("it has no systemd".into());
+        }
+        let text = |key: &str| request[key].as_str().unwrap_or_default();
+        let name = text("agent");
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let pid = request["pid"].as_u64().and_then(|pid| pid.try_into().ok());
+        let run = self.dir.join(name);
+        let (Some(pid), false, true) = (pid, name.is_empty(), name.chars().all(is_name)) else {
+            return Err("this is no agent".into());
+        };
+        let words = request["command"].as_array().into_iter().flatten();
+        let agent = Arc::new(Agent {
+            name: name.to_owned(),
+            pid,
+            run,
+            command: words.filter_map(Value::as_str).map(str::to_owned).collect(),
+            model: numbers(text("model")),
+            codex: request["codex"].as_str().map(PathBuf::from),
+            has_agy: request["agy"] == true,
+            start: std::time::SystemTime::now(),
+            inner: AtomicU32::new(0),
+        });
+        let mut agents = self.agents.lock().map_err(|_| "the agents are broken")?;
+        if agents.is_closed {
+            return Err(ENDS.into());
+        }
+        serve_control(self, &agent)?;
+        self.log
+            .event("joined", json!({ "agent": name, "command": agent.command }));
+        agents.here.push(agent);
+        drop(agents);
+        self.copy_logins();
+        Ok(())
+    }
+
+    /// Codex and agy have one login in a koppi: that of the first agent that brought one.
+    fn copy_logins(&self) {
+        let agents = self.agents();
+        let codex = agents.iter().find_map(|agent| agent.codex.as_deref());
+        let has_agy = agents.iter().any(|agent| agent.has_agy);
+        if let Ok(home) = home() {
+            copy_logins(&home, &self.run, codex, has_agy);
+        }
+    }
+
+    /// Whether the question belongs into the conversation of this agent. One of nobody that is here belongs to all.
+    fn is_asked_by(&self, number: u32, agent: &str) -> bool {
+        let askers = self.askers.lock().map(|all| all.get(&number).cloned());
+        let askers = askers.ok().flatten().unwrap_or_default();
+        let agents = self.agents();
+        let is_here = |name: &String| agents.iter().any(|agent| agent.name == *name);
+        askers.iter().any(|name| name == agent) || !askers.iter().any(is_here)
+    }
+
     fn rights(&self) -> Result<Rights> {
         let extra = self.extra.lock().map_err(|_| "the rights are broken")?;
         Ok(rights_of(&home()?, &self.project)?.and(&extra))
@@ -2283,6 +2638,20 @@ impl Outside {
     }
 }
 
+/// The control socket of one agent.
+fn serve_control(all: &Arc<Outside>, agent: &Arc<Agent>) -> Result<()> {
+    let socket = agent.run.join(CONTROL);
+    let control = UnixListener::bind(&socket).map_err(|err| err.to_string())?;
+    let (all, agent) = (all.clone(), agent.clone());
+    std::thread::spawn(move || {
+        for stream in control.incoming().flatten() {
+            let (all, agent) = (all.clone(), agent.clone());
+            std::thread::spawn(move || control_client(stream, &all, &agent));
+        }
+    });
+    Ok(())
+}
+
 fn kill(container: &str) {
     let _ = Command::new("podman")
         .args(["kill", container])
@@ -2313,11 +2682,30 @@ pub fn answers(
     let container = container.to_owned();
     let dir = questions()?;
     let name = container.clone();
+    // What it does not have in its arguments is in its environment, as in that of the agent.
+    let command = std::env::var("AGENTLEMAN_KOPPI_ARGS").unwrap_or_default();
+    let first = Arc::new(Agent {
+        name: own.to_owned(),
+        pid: pid.parse().map_err(|_| "this is no process")?,
+        run: dir.join(own),
+        command: serde_json::from_str(&command).unwrap_or_default(),
+        model: numbers(model),
+        codex: std::env::var_os("CODEX_HOME").map(PathBuf::from),
+        has_agy: std::env::var_os("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").is_some(),
+        start: std::time::SystemTime::now(),
+        inner: AtomicU32::new(0),
+    });
+    let has_systemd = runtime == "systemd";
     let all = Arc::new(Outside {
         run: dir.join(own),
         dir,
         project: project.to_owned(),
-        model: numbers(model),
+        has_systemd,
+        agents: Mutex::new(Agents {
+            here: vec![first.clone()],
+            ..Agents::default()
+        }),
+        askers: Mutex::default(),
         log: Arc::new(Log::new(
             Path::new(log),
             Stops::default(),
@@ -2325,8 +2713,7 @@ pub fn answers(
         )?),
         container,
         // With systemd nobody asks for the log before the agent is there, and the agent could write to it.
-        has_trail: AtomicBool::new(runtime == "systemd"),
-        is_codex: std::env::var_os("CODEX_HOME").is_some(),
+        has_trail: AtomicBool::new(has_systemd),
         has_browser: AtomicBool::new(false),
         tools: AtomicU32::new(0),
         judged: AtomicU32::new(0),
@@ -2334,32 +2721,18 @@ pub fn answers(
         session: Mutex::default(),
         asked: Mutex::default(),
     });
-    let control = UnixListener::bind(all.run.join(CONTROL)).map_err(|err| err.to_string())?;
-    {
-        let all = all.clone();
-        std::thread::spawn(move || {
-            for stream in control.incoming().flatten() {
-                let all = all.clone();
-                std::thread::spawn(move || control_client(stream, &all));
-            }
-        });
-    }
-    let is_open = || {
-        // The same number could belong to another program later.
-        fs::read_to_string(format!("/proc/{pid}/comm"))
-            .is_ok_and(|name| ["podman", "koppi"].contains(&name.trim()))
-    };
-    let start = std::time::SystemTime::now();
+    serve_control(&all, &first)?;
     let mut looked = Instant::now();
-    while is_open() {
+    while all.has_agents() {
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
-            show_session(&all.run, pid);
+            let agents = all.agents();
+            for agent in &agents {
+                show_session(&all.run, agent, agents.len() == 1);
+            }
             all.take_session();
             forget_questions(&all, Asked::is_old);
-            if let Ok(home) = home() {
-                copy_logins(&home, &all.run);
-            }
+            all.copy_logins();
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -2376,18 +2749,16 @@ pub fn answers(
         .stdout(Stdio::null())
         .status();
     let home = home()?;
-    let name = claude_name(project);
-    // Another koppi of the project can still write to them.
-    let command = std::env::var("AGENTLEMAN_KOPPI_ARGS").unwrap_or_default();
-    let command: Vec<String> = serde_json::from_str(&command).unwrap_or_default();
-    let is_apart = reach_of(&home.to_string_lossy(), project) != Ok(Reach::Home);
-    if is_apart && command.first().is_some_and(|program| program == "agy") {
-        keep_agy(
-            &home,
-            &home.join(".local/state/koppi/homes").join(name),
-            project,
-            start,
-        );
+    let last = all
+        .agents
+        .lock()
+        .ok()
+        .and_then(|agents| agents.last.clone());
+    if let Some(last) = last {
+        last.keep(project);
+        if last.run != all.run {
+            let _ = fs::remove_dir_all(&last.run);
+        }
     }
     if all.has_browser.load(Ordering::Relaxed) {
         end_browser(&all.run.join("tools"));
@@ -2402,14 +2773,29 @@ pub fn answers(
 fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
     let no =
         |mut stream: UnixStream, why: String| stream.write_all(format!("n{why}").as_bytes()).ok();
-    let line = match read_line(&mut stream) {
+    let mut line = match read_line(&mut stream) {
         Ok(line) => line,
         Err(why) => return no(stream, why),
     };
+    let mut who = String::new();
+    if let Some(name) = line.strip_prefix("agent ") {
+        who = name.to_owned();
+        line = match read_line(&mut stream) {
+            Ok(line) => line,
+            Err(why) => return no(stream, why),
+        };
+    }
+    let has_model = |port: &u16| all.agents().iter().any(|agent| agent.model.contains(port));
     match line.split_once(' ').unwrap_or((&line, "")) {
         ("trail", "") => trail(stream, all),
         ("github", "") => github(stream, all),
-        ("model", port) => match port.parse().ok().filter(|port| all.model.contains(port)) {
+        ("here", number) => {
+            let agents = all.agents();
+            let agent = agents.iter().find(|agent| agent.name == who)?;
+            agent.inner.store(number.parse().ok()?, Ordering::Relaxed);
+            Some(())
+        }
+        ("model", port) => match port.parse().ok().filter(has_model) {
             None => no(stream, "there is no model".into()),
             Some(port) => match TcpStream::connect(("127.0.0.1", port)) {
                 Ok(tcp) => {
@@ -2419,7 +2805,7 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
                 Err(err) => no(stream, err.to_string()),
             },
         },
-        ("tool", "") => match tool(&mut stream, all) {
+        ("tool", "") => match tool(&mut stream, all, &who) {
             Ok(()) => Some(()),
             Err(why) => {
                 all.log.event("refused", json!({ "tool": why }));
@@ -2471,7 +2857,7 @@ fn client(mut stream: UnixStream, all: &Arc<Outside>) -> Option<()> {
         },
         _ => {
             all.log.event("question", json!({ "what": line }));
-            match answer(&mut stream, all, &line) {
+            match answer(&mut stream, all, &who, &line) {
                 Ok(secret) => {
                     all.log.event("secret", json!({ "what": line }));
                     stream.write_all(&[b"y", &secret[..]].concat()).ok()
@@ -2505,7 +2891,11 @@ fn copy(stream: &mut UnixStream, all: &Outside, size: &str) -> Result<usize> {
 }
 
 /// `mailbox` or `web3` for the koppi.
-fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
+fn tool(stream: &mut UnixStream, all: &Outside, who: &str) -> Result<()> {
+    let plea = Plea {
+        who,
+        ..Plea::default()
+    };
     let failed = |err: std::io::Error| err.to_string();
     let mut lines = BufReader::new(stream.try_clone().map_err(failed)?);
     let request = tools::request(&mut lines)?;
@@ -2520,11 +2910,11 @@ fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
         tools::Needs::Nothing => {}
         tools::Needs::Right(key, value) => {
             if !all.rights()?.has(key, value) {
-                wait_for_yes(stream, all, key, value, &Plea::default())?;
+                wait_for_yes(stream, all, key, value, &plea)?;
                 all.give(key, value, false)?;
             }
         }
-        tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text, &Plea::default())?,
+        tools::Needs::Yes(text) => wait_for_yes(stream, all, "do", text, &plea)?,
     }
     if request.program == "web3" && !has_word("web3", b"WEB3_MOUNT") {
         return Err(
@@ -2544,6 +2934,14 @@ fn tool(stream: &mut UnixStream, all: &Outside) -> Result<()> {
     } else {
         Command::new(&request.program)
     };
+    let agents = all.agents();
+    if let Some(agent) = agents.iter().find(|agent| is_hook && agent.name == who) {
+        for name in ["AGENTLEMAN_KOPPI", "AGENTLEMAN_BOX"] {
+            command
+                .env(format!("{name}_PID"), agent.pid.to_string())
+                .env(format!("{name}_ARGS"), json!(agent.command).to_string());
+        }
+    }
     let mut child = command
         .args(&args)
         .current_dir(dir.join("out"))
@@ -2642,16 +3040,25 @@ pub fn use_tool(program: &str, args: &[&str]) -> Result<i32> {
 
 /// `tyttyy` finds the conversation of Claude in `sessions/<pid>.json`, with the process that it
 /// sees: that of podman. The one of the koppi has the number that Claude has there.
-fn show_session(run: &Path, pid: &str) -> Option<()> {
+fn show_session(run: &Path, agent: &Agent, is_only: bool) -> Option<()> {
     let files = fs::read_dir(run.join("sessions")).ok()?.flatten();
     let files = files.filter(|file| file.path().extension().is_some_and(|end| end == "json"));
-    let newest = files.max_by_key(|file| file.metadata().and_then(|data| data.modified()).ok())?;
+    let newest = || files.max_by_key(|file| file.metadata().and_then(|data| data.modified()).ok());
+    let inner = agent.inner.load(Ordering::Relaxed);
+    let own = run.join("sessions").join(format!("{inner}.json"));
+    let file = if inner != 0 && own.exists() {
+        own
+    } else if is_only {
+        newest()?.path()
+    } else {
+        return None;
+    };
     // The koppi could put a link there.
     let mut options = fs::OpenOptions::new();
     let file = options
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(newest.path())
+        .open(file)
         .ok()?;
     let mut text = String::new();
     file.take(64 << 10).read_to_string(&mut text).ok()?;
@@ -2662,7 +3069,10 @@ fn show_session(run: &Path, pid: &str) -> Option<()> {
         if text.chars().all(fine) { text } else { "" }.to_owned()
     };
     let own = json!({ "sessionId": word("sessionId"), "status": word("status") }).to_string();
-    let to = run.join("claude/sessions").join(format!("{pid}.json"));
+    let to = agent
+        .run
+        .join("claude/sessions")
+        .join(format!("{}.json", agent.pid));
     if fs::read_to_string(&to).is_ok_and(|old| old == own) {
         return Some(());
     }
@@ -2673,18 +3083,18 @@ fn show_session(run: &Path, pid: &str) -> Option<()> {
 }
 
 /// The user, through a program outside such as pytty: one JSON line, and one as the answer.
-fn control_client(mut stream: UnixStream, all: &Outside) -> Option<()> {
+fn control_client(mut stream: UnixStream, all: &Arc<Outside>, agent: &Agent) -> Option<()> {
     let mut line = String::new();
     BufReader::new(stream.try_clone().ok()?)
         .take(16 << 10)
         .read_line(&mut line)
         .ok()?;
     let request: Value = serde_json::from_str(&line).unwrap_or_default();
-    let done = control(&request, all).unwrap_or_else(|why| json!({ "error": why }));
+    let done = control(&request, all, agent).unwrap_or_else(|why| json!({ "error": why }));
     stream.write_all(format!("{done}\n").as_bytes()).ok()
 }
 
-fn control(request: &Value, all: &Outside) -> Result<Value> {
+fn control(request: &Value, all: &Arc<Outside>, agent: &Agent) -> Result<Value> {
     let text = |key: &str| request[key].as_str().unwrap_or_default();
     let always = request["always"] == true;
     match text("do") {
@@ -2693,7 +3103,7 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
             let wait = request["wait"].as_u64().unwrap_or(0).min(20_000);
             let until = Instant::now() + Duration::from_millis(wait);
             loop {
-                let state = state(all)?;
+                let state = state(all, &agent.name)?;
                 if state["is"].as_str() != Some(text("known")) || Instant::now() >= until {
                     return Ok(state);
                 }
@@ -2702,7 +3112,7 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
         }
         "answer" => {
             let number = request["number"].as_u64().ok_or("which question?")?;
-            let own = own_questions(all)
+            let own = own_questions(all, &agent.name)
                 .into_iter()
                 .any(|each| each["number"] == number);
             if !own {
@@ -2726,6 +3136,10 @@ fn control(request: &Value, all: &Outside) -> Result<Value> {
                 );
             }
             all.give(key, value, always)?;
+            Ok(json!({ "done": true }))
+        }
+        "join" => {
+            all.take(request)?;
             Ok(json!({ "done": true }))
         }
         "kill" => {
@@ -2817,7 +3231,7 @@ fn run_outside(project: &Path, line: &str) -> Result<Vec<u8>> {
     Err(format!("{}: {end}", out.status))
 }
 
-fn own_questions(all: &Outside) -> Vec<Value> {
+fn own_questions(all: &Outside, agent: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for (number, text) in waiting(&all.dir) {
         let mut lines = text.lines();
@@ -2828,6 +3242,7 @@ fn own_questions(all: &Outside) -> Vec<Value> {
         let why = more.next().unwrap_or_default();
         let wish = more.next().unwrap_or_default();
         if own == all.container
+            && all.is_asked_by(number, agent)
             && let Some((kind, what)) = question(what)
         {
             out.push(json!({
@@ -2847,7 +3262,7 @@ fn session_rights(all: &Outside) -> Vec<String> {
     out
 }
 
-fn state(all: &Outside) -> Result<Value> {
+fn state(all: &Outside, agent: &str) -> Result<Value> {
     let extra = all
         .extra
         .lock()
@@ -2869,7 +3284,8 @@ fn state(all: &Outside) -> Result<Value> {
     let state = json!({
         "project": below_dev(&home, &all.project),
         "repo": git::origin(Path::new(&all.project)),
-        "questions": own_questions(all),
+        "questions": own_questions(all, agent),
+        "agents": all.agents().len(),
         "rights": rights,
         "wrong": wrong,
     });
@@ -2970,7 +3386,8 @@ fn github(mut stream: UnixStream, all: &Outside) -> Option<()> {
 fn reach(all: &Outside, name: &str) -> Result<TcpStream> {
     let (host, port) = net::target(name).ok_or("this is no address")?;
     let rights = all.rights()?;
-    let is_model = all.is_codex && port == 443 && CODEX_HOSTS.contains(&host.as_str());
+    let is_codex = all.agents().iter().any(|agent| agent.codex.is_some());
+    let is_model = is_codex && port == 443 && CODEX_HOSTS.contains(&host.as_str());
     if !is_model && !rights.reaches(&host, port) {
         let port = if port == 443 {
             String::new()
@@ -3001,6 +3418,8 @@ fn read_line(stream: &mut UnixStream) -> Result<String> {
 /// What the agent says besides the question itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Plea<'a> {
+    /// The agent that asks.
+    who: &'a str,
     /// In its own words. A command has it in the question.
     why: &'a str,
     /// It proposes to allow this for good.
@@ -3033,6 +3452,7 @@ fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
         name,
         rest.trim(),
         Plea {
+            who: "",
             why: why.trim(),
             is_lasting,
             is_session: session.is_some(),
@@ -3041,10 +3461,10 @@ fn plea(text: &str) -> Option<(&str, &str, Plea<'_>)> {
     ))
 }
 
-fn answer(stream: &mut UnixStream, all: &Outside, text: &str) -> Result<Vec<u8>> {
+fn answer(stream: &mut UnixStream, all: &Outside, who: &str, text: &str) -> Result<Vec<u8>> {
     all.take_session();
     let (name, rest, plea) = plea(text).ok_or("this is no question")?;
-    let plea = &plea;
+    let plea = &Plea { who, ..plea };
     let home = home()?;
     // What is only for this koppi does not answer the wish for more.
     let rights = if plea.is_lasting {
@@ -3321,6 +3741,12 @@ fn wait_for_yes(
     } else {
         Arc::new(Asked::new(all, name, rest, files, &note, plea, false)?)
     };
+    if let Ok(mut askers) = all.askers.lock()
+        && let Some(own) = askers.get_mut(&asked.number)
+        && !own.iter().any(|name| name == plea.who)
+    {
+        own.push(plea.who.to_owned());
+    }
     let mut said = asked.said();
     if said.is_none() {
         // The loop sees when nobody is there.
@@ -3457,8 +3883,12 @@ impl Asked {
             "{name} {rest}\n{project}\n{container}\n{note}\n{why}\n{wish}\n{}\n{session}\n",
             json!(plea.news)
         );
+        let number = new_question(&all.dir, &text)?;
+        if let Ok(mut askers) = all.askers.lock() {
+            askers.insert(number, vec![plea.who.to_owned()]);
+        }
         Ok(Self {
-            number: new_question(&all.dir, &text)?,
+            number,
             dir: all.dir.clone(),
             start: Instant::now(),
             answer: Mutex::default(),
@@ -4950,11 +5380,12 @@ mod tests {
             dir: dir.to_owned(),
             run: dir.join("run"),
             project: "/home/me/dev/shop".into(),
-            model: Vec::new(),
             container: "koppi-1".into(),
+            has_systemd: true,
+            agents: Mutex::default(),
+            askers: Mutex::default(),
             log: Arc::new(log),
             has_trail: AtomicBool::new(false),
-            is_codex: false,
             has_browser: AtomicBool::new(false),
             tools: AtomicU32::new(0),
             judged: AtomicU32::new(0),
@@ -4962,6 +5393,49 @@ mod tests {
             session: Mutex::default(),
             asked: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn a_question_is_shown_to_the_agent_that_asked() {
+        let dir = std::env::temp_dir().join(format!("koppi-agents-{}", std::process::id()));
+        fs::create_dir_all(dir.join("one")).unwrap();
+        fs::create_dir_all(dir.join("two")).unwrap();
+        let all = outside(&dir);
+        let mut child = Command::new("sleep").arg("9").spawn().unwrap();
+        let of = |name: &str| json!({ "agent": name, "pid": child.id(), "command": ["sh"], "model": "7" });
+        all.take(&of("one")).unwrap();
+        all.take(&of("two")).unwrap();
+        assert!(all.take(&of("../two")).is_err());
+        let ask = |who: &str, what: &str| {
+            let (mut stream, other) = UnixStream::pair().unwrap();
+            drop(other);
+            let plea = Plea {
+                who,
+                ..Plea::default()
+            };
+            assert!(wait_for_yes(&mut stream, &all, "pass", what, &plea).is_err());
+        };
+        let count = |agent: &str| own_questions(&all, agent).len();
+        ask("one", "a");
+        assert_eq!((count("one"), count("two")), (1, 0));
+        ask("two", "a");
+        assert_eq!(
+            (count("one"), count("two")),
+            (1, 1),
+            "the same one is for both"
+        );
+        ask("", "b");
+        assert_eq!(
+            (count("one"), count("two")),
+            (2, 2),
+            "one of nobody is for all"
+        );
+        // These are not podman, so the koppi takes them for gone, and nobody comes to it any more.
+        assert!(!all.has_agents());
+        assert_eq!(all.take(&of("one")), Err(ENDS.into()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -5011,7 +5485,7 @@ mod tests {
         let session = for_session(&dir, &text).unwrap();
         assert!(session.contains("cannot see each change"));
         assert!(choices(&text, Some(&session), None).contains("  s      yes, until this koppi"));
-        assert_eq!(own_questions(&all)[0]["session"], true);
+        assert_eq!(own_questions(&all, "one")[0]["session"], true);
 
         // The script is another one: the old question is gone, and a yes to it with it.
         let old = all.asked.lock().unwrap().values().next().unwrap().clone();
@@ -5065,13 +5539,13 @@ mod tests {
             .lock()
             .unwrap()
             .insert("pass x".into(), Arc::new(offer));
-        assert_eq!(own_questions(&all)[0]["wish"], OFFER);
+        assert_eq!(own_questions(&all, "one")[0]["wish"], OFFER);
         // Without a yes of the judge it becomes a question, and an answer to the offer does not count.
         fs::write(dir.join("1.yes"), "").unwrap();
         let (mut stream, other) = UnixStream::pair().unwrap();
         drop(other);
         assert!(wait_for_yes(&mut stream, &all, "pass", "x", &plea).is_err());
-        let waits = own_questions(&all);
+        let waits = own_questions(&all, "one");
         assert_eq!((waits.len(), &waits[0]["wish"]), (1, &json!("always")));
         assert_eq!(waits[0]["why"], "again");
         fs::remove_dir_all(dir).unwrap();
