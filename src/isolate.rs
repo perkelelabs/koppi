@@ -185,8 +185,8 @@ touch /var/lib/systemd/linger/agent || exit 1
 rm -f /usr/sbin/policy-rc.d
 "#;
 
-/// The image has this when its systemd is set up for a koppi. That of a machine starts other services.
-const HAS_SYSTEMD: &str = "/usr/local/lib/koppi/systemd";
+/// The image has this label when its systemd is set up for a koppi. That of a machine starts other services.
+const HAS_SYSTEMD: &str = "koppi.systemd";
 
 /// The label of the container that has the directory.
 const PROJECT: &str = "koppi.project";
@@ -975,6 +975,17 @@ fn start(
         First::Koppi => (tty, env.as_slice()),
         First::Systemd => (false, &[][..]),
     };
+    let image = image()?;
+    if first == First::Systemd {
+        let format = format!("--format={{{{index .Labels \"{HAS_SYSTEMD}\"}}}}");
+        let out = Command::new("podman")
+            .args(["image", "inspect", &format, &image])
+            .output()
+            .map_err(|err| format!("podman: {err}"))?;
+        if String::from_utf8_lossy(&out.stdout).trim() != "1" {
+            return Err("the image is too old for systemd = true: koppi image build".into());
+        }
+    }
     let calls = match first {
         First::Koppi => None,
         First::Systemd => {
@@ -1019,7 +1030,7 @@ fn start(
         .arg(format!("--label={OWN}={own}"))
         .args(calls.map(|file| format!("--security-opt=seccomp={}", file.display())))
         .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
-        .arg(image()?)
+        .arg(&image)
         .args(machine.iter().flat_map(Machine::command));
     if first == First::Systemd {
         create
@@ -2016,9 +2027,6 @@ fn begin(
 
 /// The first process of a koppi with systemd, which it becomes when all is there that systemd starts.
 pub fn boot(uid: &str, home: &str, project: &str, model: &str) -> Result<()> {
-    if !Path::new(HAS_SYSTEMD).exists() {
-        return Err("the image has no systemd for a koppi: koppi image build".into());
-    }
     entry::prepare(START, &[uid, home, project, "systemd"])?;
     entry::prepare(SERVICES, &[uid, home, &service_environment(), model])?;
     Err(format!("systemd: {}", Command::new("/sbin/init").exec()))

@@ -49,5 +49,6 @@ RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
       sys-kernel-tracing.mount systemd-resolved.service systemd-networkd.service \
       systemd-networkd-wait-online.service getty.target console-getty.service man-db.timer tmp.mount \
     && systemctl --global mask podman.socket podman-restart.service podman-auto-update.timer \
-    && systemctl set-default multi-user.target && touch /usr/local/lib/koppi/systemd
+    && systemctl set-default multi-user.target
+LABEL koppi.systemd=1
 CMD ["/usr/bin/zsh"]
