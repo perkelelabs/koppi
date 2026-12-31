@@ -61,20 +61,21 @@ commands = ["./build.sh install"]           # these run outside, in the director
 internet = false                            # closes the web: only the hosts are open
 clipboard = true                            # puts text into the clipboard with wl-copy
 vm = true                                   # a virtual machine, see below
+systemd = true                              # services, see below
 ```
 
 - `~/.config/koppi/koppi.toml` counts for all koppis of this computer, also those of `~/dev` and the home.
 - A file in a directory above counts too, such as `~/dev/company/koppi.toml` for all projects in `~/dev/company`. The lists
-  add up. For `internet`, `clipboard` and `vm` the nearest file wins.
+  add up. For `internet`, `clipboard`, `vm` and `systemd` the nearest file wins.
 - The koppi of a project sees its file and cannot change it. It does not see `~/.config/koppi/koppi.toml`: `koppi rights` in it
   shows what counts now, of all files and of what you said yes to.
 - A file that koppi did not write counts only after you saw it, such as one that came with a repository or that you changed by
   hand: the next `koppi` in a terminal shows what is new, and asks. Until then it gives nothing, but `internet = false`,
-  `clipboard = false` and `vm = true` work at once. What you said yes to is in `~/.local/state/koppi/approved`.
+  `clipboard = false`, `vm = true` and `systemd = false` work at once. What you said yes to is in `~/.local/state/koppi/approved`.
 - "Always" as the answer to a question writes the line, without another question.
 - git does not show the file: koppi adds it to `.git/info/exclude`. It can have names of secrets, so think before you add it with
   `git add -f`. A `git pull` that changes it works only outside of the koppi.
-- `read`, `write` and `vm` work from the next start, all others at once. A mistake in the file is an error, and the koppi does
+- `read`, `write`, `vm` and `systemd` work from the next start, all others at once. A mistake in the file is an error, and the koppi does
   not start.
 
 ## A directory of projects
@@ -85,7 +86,7 @@ koppi that starts there works in all of them:
 - `git push` works to the GitHub repositories of the projects. The next `koppi` in a terminal shows the new ones and asks once,
   because an agent can make a project with any address.
 - What the `koppi.toml` of each project gives counts too, after your yes to that file. `internet = false` and `vm = true` of one
-  close it for all, and `clipboard = true` and `commands` do not count: name a command from here, such as `shop/build.sh install`.
+  close it for all, and `clipboard = true`, `systemd = true` and `commands` do not count: name a command from here, such as `shop/build.sh install`.
 - The settings and hooks of their repositories and their `koppi.toml` are only to read. Those of a project that the agent makes are
   so from the next start.
 - "Always" writes to the `koppi.toml` of the directory, which is for all projects in it.
@@ -144,6 +145,22 @@ control characters, which could end a paste in a terminal and type the rest. The
 
 The one in the koppi is without root, and its images stay in the home of the koppi. Its containers have the network of the koppi, so a
 build downloads only from what the koppi may reach. There are no limits of memory (cgroups) for them and no own network.
+
+## With systemd
+
+With `systemd = true` in `koppi.toml`, or once `koppi --systemd -- claude`, the first process of the koppi is systemd, as on a
+computer. The agent can do all there: `sudo apt install postgresql` starts the database, and `systemctl`, `systemctl --user`,
+timers, `journalctl` and the limits of a service (`MemoryMax`) work. It needs an image that `koppi image build` made with this version.
+
+- What the koppi sees and reaches is the same as without it: the network, git, secrets, questions and the limits are outside.
+- **There is no `exec` in the log.** What Claude says and calls is there, with its own commands, but not what a script
+  starts, and nothing of the commands of Codex. The start says so, and a file that you did not approve cannot turn it on.
+- The agent comes with `podman exec` into the container that runs. When it ends, the container ends within about a second, with all services.
+- Services get the proxy of the koppi from `/etc/systemd/system.conf.d/koppi.conf`, so they reach the web too. What is installed is gone
+  at the end, as in each koppi.
+- The root of the koppi has no `CAP_SYS_ADMIN`: with it, the agent could mount again, to write, what is only there to read. So `mount` and
+  `hostname` do not work, and systemd leaves out `PrivateTmp`, `ProtectSystem` and the like of a service **without saying so**.
+- `vm = true` wins over it.
 
 ## A virtual machine
 

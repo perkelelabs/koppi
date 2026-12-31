@@ -1,5 +1,5 @@
 # The image in which koppis run: Ubuntu with development tools and the agents, for amd64 and arm64. Your own layer
-# builds on it (docs/image.md). It has no systemd services and no user: koppi makes the user at each start.
+# builds on it (docs/image.md). It has no services and no user: koppi makes the user at each start.
 # All that is not from the signed package sources of Ubuntu has a version and a checksum in `pins`.
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
@@ -8,6 +8,7 @@ ARG KOPPI_DAY
 ENV DEBIAN_FRONTEND=noninteractive
 RUN echo "packages of $KOPPI_DAY" \
     && apt-get update && apt-get upgrade -y && apt-get install -y \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd \
       sudo locales tzdata passwd util-linux libcap2-bin uidmap podman \
       zsh bash-completion man-db less vim nano tmux file procps psmisc lsof strace \
       ca-certificates curl fontconfig wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
@@ -40,4 +41,13 @@ RUN cd /usr/local/lib/koppi && ./fetch pins claude /usr/local/bin/claude && chmo
     && claude --version && codex --version && setcap -h 2>&1 | grep -q usage
 
 RUN userdel -r ubuntu 2>/dev/null || true
+
+# For `systemd = true`. These units need a real machine, or rights that a container does not have (man-db), and /tmp is that
+# of podman, with the directory in it that the computer has too.
+RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
+      systemd-udevd-control.socket systemd-modules-load.service sys-kernel-debug.mount \
+      sys-kernel-tracing.mount systemd-resolved.service systemd-networkd.service \
+      systemd-networkd-wait-online.service getty.target console-getty.service man-db.timer tmp.mount \
+    && systemctl --global mask podman.socket podman-restart.service podman-auto-update.timer \
+    && systemctl set-default multi-user.target && touch /usr/local/lib/koppi/systemd
 CMD ["/usr/bin/zsh"]

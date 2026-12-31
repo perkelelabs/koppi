@@ -1,7 +1,8 @@
 # The image of a koppi
 
 `koppi -- <command>` runs in an image with development tools, Claude Code and Codex. It has no user, no services and no
-secrets: koppi makes the user `agent` at each start, and what is yours comes from outside.
+secrets: koppi makes the user `agent` at each start, and what is yours comes from outside. Its systemd runs only in a koppi with
+`systemd = true`.
 
 ```sh
 koppi image build        # Ubuntu, the tools and the agents, and then your own layer

@@ -148,7 +148,7 @@ if [ -x /usr/bin/newuidmap ]; then
     printf '[containers]\nnetns="host"\ncgroups="disabled"\n[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' \
         > /etc/containers/containers.conf.d/koppi.conf
 fi
-install -d -m 700 -o "$1" "/run/user/$1"
+[ -n "$4" ] || install -d -m 700 -o "$1" "/run/user/$1"
 usermod -d "$2" agent > /dev/null 2>&1
 if [ -e "$2/.local/bin/.koppi" ]; then
     # The whole home is here: this directory is one of the koppi, in the place of the programs of the computer.
@@ -157,6 +157,34 @@ else
     mkdir -p "$2/.local" && ln -sfn /usr/local/bin "$2/.local/bin" && chown -h agent:agent "$2/.local" "$2/.local/bin"
 fi
 "#;
+
+/// After [`START`], before the first process becomes systemd: what each service needs, the ports, and the systemd
+/// of the user. With the whole home, the services of the computer in it must not run a second time.
+const SERVICES: &str = r#"
+mkdir -p /etc/systemd/system.conf.d /etc/systemd/system/multi-user.target.wants /var/lib/systemd/linger || exit 1
+printf '[Manager]\nDefaultEnvironment=%s\n' "$3" > /etc/systemd/system.conf.d/koppi.conf || exit 1
+cat > /etc/systemd/system/koppi-ports.service << END || exit 1
+[Unit]
+Description=The ports of the koppi, which lead to the one outside
+[Service]
+User=agent
+ExecStart=/run/koppi/bin/koppi ports "$4"
+StandardOutput=null
+Restart=always
+END
+ln -sfn ../koppi-ports.service /etc/systemd/system/multi-user.target.wants/koppi-ports.service || exit 1
+if [ -e "$2/.local/bin/.koppi" ]; then
+    mkdir -p /etc/systemd/system/user@.service.d || exit 1
+    printf '[Service]\nEnvironment=SYSTEMD_UNIT_PATH=/etc/systemd/user:/run/systemd/user:/usr/lib/systemd/user\n' \
+        > /etc/systemd/system/user@.service.d/koppi.conf || exit 1
+fi
+touch /var/lib/systemd/linger/agent || exit 1
+# From the image of Ubuntu for containers: with it, what apt installs does not start.
+rm -f /usr/sbin/policy-rc.d
+"#;
+
+/// The image has this when its systemd is set up for a koppi. That of a machine starts other services.
+const HAS_SYSTEMD: &str = "/usr/local/lib/koppi/systemd";
 
 /// The label of the container that has the directory.
 const PROJECT: &str = "koppi.project";
@@ -209,8 +237,22 @@ pub fn host_name(machine: &str, home: &str, project: &str) -> String {
     format!("{start}-{}", end.trim_matches('-'))
 }
 
+/// Ctrl-P is for the program. Podman does not take an empty list from inside a koppi.
+const KEYS: &str = "--detach-keys=ctrl-^,ctrl-^,ctrl-^,ctrl-^";
+
+/// The first process of a koppi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// `koppi inside`, which holds each program for the log and has the command as its child.
+    Koppi,
+    /// systemd. The command comes with [`exec`].
+    Systemd,
+}
+
 /// The arguments of podman up to the image. All that is not named here is not in the koppi.
+#[allow(clippy::too_many_arguments)]
 pub fn podman(
+    first: First,
     name: &str,
     host: &str,
     project: &str,
@@ -222,9 +264,6 @@ pub fn podman(
     let mut out: Vec<String> = [
         "run",
         "--rm",
-        // The first process needs these to hold programs. It takes them from all others.
-        "--cap-add=SYS_ADMIN,SYS_PTRACE",
-        "--interactive",
         "--pull=never",
         "--name",
         name,
@@ -240,14 +279,20 @@ pub fn podman(
         "--unsetenv=CONTAINER_HOST",
         "--shm-size=1g",
         "--tz=local",
-        // Ctrl-P is for the program. Podman does not take an empty list from inside a koppi.
-        "--detach-keys=ctrl-^,ctrl-^,ctrl-^,ctrl-^",
         "--workdir",
         project,
         "--entrypoint=",
     ]
     .map(str::to_owned)
     .to_vec();
+    let more: &[&str] = match first {
+        // The first process needs the capabilities to hold programs. It takes them from all others.
+        First::Koppi => &["--cap-add=SYS_ADMIN,SYS_PTRACE", "--interactive", KEYS],
+        // Never SYS_ADMIN: nobody would take it from the agent, and root with it can mount again, to write, what
+        // is only there to read.
+        First::Systemd => &["--detach", "--systemd=always"],
+    };
+    out.extend(more.iter().map(|&arg| arg.to_owned()));
     out.push(format!("--label={PROJECT}={project}"));
     // As `--userns=keep-id`, which sometimes failed in a koppi: the user has the same number on both
     // sides.
@@ -269,6 +314,39 @@ pub fn podman(
         let how = if *writes { "rw" } else { "ro" };
         out.push(format!("--volume={from}:{to}:{how}"));
     }
+    out
+}
+
+/// The filter of podman for system calls. The one for a container without SYS_ADMIN also closes these to a namespace
+/// of its own, and podman in the koppi needs them there. The kernel still asks for the capability in the namespace.
+fn filter(text: &str) -> Option<String> {
+    const NEEDED: [&str; 3] = ["sethostname", "setdomainname", "setns"];
+    let mut profile: Value = serde_json::from_str(text).ok()?;
+    let rules = profile["syscalls"].as_array_mut()?;
+    for rule in rules.iter_mut() {
+        let names = rule["names"].as_array_mut()?;
+        names.retain(|name| !name.as_str().is_some_and(|name| NEEDED.contains(&name)));
+    }
+    rules.retain(|rule| {
+        rule["names"]
+            .as_array()
+            .is_some_and(|names| !names.is_empty())
+    });
+    rules.push(json!({ "names": NEEDED, "action": "SCMP_ACT_ALLOW" }));
+    Some(profile.to_string())
+}
+
+/// `podman exec` of the command in a koppi that runs, up to the command.
+fn exec(container: &str, project: &str, ids: Ids, tty: bool, env: &[String]) -> Vec<String> {
+    let mut out = ["exec", "--interactive", KEYS, "--workdir", project]
+        .map(str::to_owned)
+        .to_vec();
+    out.push(format!("--user={}:{}", ids.uid, ids.gid));
+    if tty {
+        out.push("--tty".into());
+    }
+    out.extend(env.iter().map(|name| format!("--env={name}")));
+    out.push(container.to_owned());
     out
 }
 
@@ -416,14 +494,15 @@ pub fn run(words: &[&str]) -> Result<()> {
         all => (false, all),
     };
     let (wants, words) = match words {
-        ["--vm", rest @ ..] => (Some(true), rest),
-        ["--podman", rest @ ..] => (Some(false), rest),
+        ["--vm", rest @ ..] => (Some((true, false)), rest),
+        ["--systemd", rest @ ..] => (Some((false, true)), rest),
+        ["--podman", rest @ ..] => (Some((false, false)), rest),
         all => (None, all),
     };
     let command = match words {
         ["--", command @ ..] if !command.is_empty() => command,
         [] => &["zsh"][..],
-        _ => return Err("koppi [--default] [--vm|--podman] -- <command>".into()),
+        _ => return Err("koppi [--default] [--vm|--systemd|--podman] -- <command>".into()),
     };
     let plain = || {
         Err(format!(
@@ -466,8 +545,8 @@ pub fn run(words: &[&str]) -> Result<()> {
         eprintln!("{hint}");
     }
     let mut rights = rights_of(&home, &project_text)?;
-    if let Some(vm) = wants {
-        rights.vm = Some(vm);
+    if let Some((vm, systemd)) = wants {
+        (rights.vm, rights.systemd) = (Some(vm), Some(systemd));
     }
     if let Some(text) = reach.warning() {
         eprintln!("koppi: {text}");
@@ -643,6 +722,17 @@ fn start(
         mounts.push(Mount::new(&machine.dir, MACHINE, false));
     }
 
+    let first = if rights.has_systemd() {
+        First::Systemd
+    } else {
+        First::Koppi
+    };
+    let runtime = match (&machine, first) {
+        (Some(_), _) => "vm",
+        (None, First::Systemd) => "systemd",
+        (None, First::Koppi) => "podman",
+    };
+
     let ids = ids(run)?;
     let shared = shared_tmp(home, &project_text);
     let is_remote = std::env::var_os("CONTAINER_HOST").is_some();
@@ -737,7 +827,7 @@ fn start(
         "start",
         json!({
             "project": project_text, "koppi": own, "command": command,
-            "runtime": if machine.is_some() { "vm" } else { "podman" },
+            "runtime": runtime, "exec_log": first == First::Koppi,
         }),
     );
     let model = model_ports();
@@ -750,6 +840,7 @@ fn start(
             own,
             &log.to_string_lossy(),
             &container,
+            runtime,
         ])
         // For agentleman: what this koppi is to it.
         .env("AGENTLEMAN_KOPPI_PID", std::process::id().to_string())
@@ -768,14 +859,45 @@ fn start(
         // The name of the command, so that a terminal knows an agent. Podman does not use these.
         .arg0(command[0])
         .env("CLAUDE_CONFIG_DIR", &view)
-        .env("TYTTYY_CONTROL", run.join(CONTROL))
+        .env("TYTTYY_CONTROL", run.join(CONTROL));
+    // What is the agent's comes with it, and not to systemd.
+    let (own_tty, own_env) = match first {
+        First::Koppi => (tty, env.as_slice()),
+        First::Systemd => (false, &[][..]),
+    };
+    let calls = match first {
+        First::Koppi => None,
+        First::Systemd => {
+            let of_podman = fs::read_to_string("/usr/share/containers/seccomp.json");
+            let file = run.join("seccomp.json");
+            match of_podman.ok().and_then(|text| filter(&text)) {
+                Some(text) => {
+                    fs::write(&file, text).map_err(|err| format!("{}: {err}", file.display()))?;
+                    Some(file)
+                }
+                None => {
+                    eprintln!(
+                        "koppi: podman in this koppi will not work: there is no /usr/share/containers/seccomp.json"
+                    );
+                    None
+                }
+            }
+        }
+    };
+    let mut container_command = Command::new("podman");
+    let create = match first {
+        First::Koppi => &mut podman_command,
+        First::Systemd => &mut container_command,
+    };
+    create
         .args(podman(
+            first,
             &container,
             &host,
             &project_text,
             ids,
-            tty,
-            &env,
+            own_tty,
+            own_env,
             &mounts,
         ))
         .args(slice(
@@ -785,9 +907,25 @@ fn start(
                 .map(Path::new),
         ))
         .arg(format!("--label={OWN}={own}"))
+        .args(calls.map(|file| format!("--security-opt=seccomp={}", file.display())))
         .args(machine.as_ref().map(|_| "--device=/dev/kvm"))
         .arg(image()?)
-        .args(machine.iter().flat_map(Machine::command))
+        .args(machine.iter().flat_map(Machine::command));
+    if first == First::Systemd {
+        create
+            .args(["/run/koppi/bin/koppi", "boot", &ids.uid.to_string()])
+            .arg(home)
+            .args([&project_text, &model]);
+        boot_outside(create, &container, ids.uid)?;
+        drop(lock);
+        eprintln!("koppi: with systemd, and without a log of each program");
+        podman_command
+            .args(exec(&container, &project_text, ids, tty, &env))
+            .args(command);
+        // An error from here on ends this process, and then the one that answers removes the container.
+        return Err(format!("podman: {}", podman_command.exec()));
+    }
+    podman_command
         .args(["/run/koppi/bin/koppi", "inside"])
         .args([&ids.uid.to_string(), &ids.gid.to_string()])
         .arg(home)
@@ -795,6 +933,27 @@ fn start(
         .arg(&model)
         .args(command);
     Err(format!("podman: {}", podman_command.exec()))
+}
+
+/// Starts the container of a koppi with systemd, and waits until the agent can come.
+fn boot_outside(create: &mut Command, container: &str, uid: u32) -> Result<()> {
+    let run = |command: &mut Command| {
+        let out = command
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| format!("podman: {err}"))?;
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        out.status.success().then_some(()).ok_or(said)
+    };
+    run(create)?;
+    let ready = ["exec", "--user=0:0", container, "/run/koppi/bin/koppi"];
+    let mut command = Command::new("podman");
+    run(command.args(ready).args(["ready", &uid.to_string()])).map_err(|why| {
+        // Only while it is there, and mostly what the first process said before it ended.
+        let logs = Command::new("podman").args(["logs", container]).output();
+        let logs = logs.map(|out| String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        format!("systemd did not start: {why} {}", logs.unwrap_or_default())
+    })
 }
 
 /// The rules and skills of the agents have no secrets.
@@ -1705,6 +1864,47 @@ fn begin(
     entry::run(all.args(command), trail)
 }
 
+/// The first process of a koppi with systemd, which it becomes when all is there that systemd starts.
+pub fn boot(uid: &str, home: &str, project: &str, model: &str) -> Result<()> {
+    if !Path::new(HAS_SYSTEMD).exists() {
+        return Err("the image has no systemd for a koppi: koppi image build".into());
+    }
+    entry::prepare(START, &[uid, home, project, "systemd"])?;
+    entry::prepare(SERVICES, &[uid, home, &service_environment(), model])?;
+    Err(format!("systemd: {}", Command::new("/sbin/init").exec()))
+}
+
+/// Services do not have the environment of the agent, and without these they do not reach the web.
+fn service_environment() -> String {
+    let proxy = format!("http://127.0.0.1:{}", net::PROXY);
+    let web = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+    let own = ["NO_PROXY", "no_proxy"];
+    let mut all: Vec<String> = web.map(|name| format!("{name}={proxy}")).to_vec();
+    all.extend(own.map(|name| format!("{name}=127.0.0.1,localhost")));
+    all.join(" ")
+}
+
+/// Waits in the koppi for the ports, and for the systemd of root and of the user.
+pub fn ready(uid: &str) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let places = [
+        "/run/dbus/system_bus_socket".to_owned(),
+        format!("/run/user/{uid}/bus"),
+    ];
+    loop {
+        let missing = places.iter().find(|place| !Path::new(place).exists());
+        let has_ports = [net::PROXY, git::PORT]
+            .iter()
+            .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok());
+        match missing {
+            None if has_ports => return Ok(()),
+            _ if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            Some(place) => return Err(format!("there is no {place}")),
+            None => return Err("the ports are closed".into()),
+        }
+    }
+}
+
 pub fn ports(model: &str) -> Result<()> {
     net::listen(&numbers(model))?;
     let mut out = std::io::stdout();
@@ -1910,7 +2110,8 @@ fn inner_rights(home: &Path, project: &Path) -> Result<Rights> {
         };
         own.run.clear();
         let tight = own.tight();
-        (own.internet, own.clipboard, own.vm) = (tight.internet, tight.clipboard, tight.vm);
+        (own.internet, own.clipboard) = (tight.internet, tight.clipboard);
+        (own.vm, own.systemd) = (tight.vm, tight.systemd);
         all = all.and(&own);
     }
     Ok(all)
@@ -2097,6 +2298,7 @@ pub fn answers(
     own: &str,
     log: &str,
     container: &str,
+    runtime: &str,
 ) -> Result<()> {
     use std::os::fd::AsFd;
     let stdin = std::io::stdin();
@@ -2122,7 +2324,8 @@ pub fn answers(
             Box::new(move || kill(&name)),
         )?),
         container,
-        has_trail: AtomicBool::new(false),
+        // With systemd nobody asks for the log before the agent is there, and the agent could write to it.
+        has_trail: AtomicBool::new(runtime == "systemd"),
         is_codex: std::env::var_os("CODEX_HOME").is_some(),
         has_browser: AtomicBool::new(false),
         tools: AtomicU32::new(0),
@@ -4087,19 +4290,45 @@ mod tests {
             ),
             Mount::new(Path::new("/home/me/dev/two"), "/home/me/dev/two", false),
         ];
-        let args = podman(
-            "koppi-1",
-            "x-dev-one",
-            "/home/me/dev/one",
-            Ids {
-                uid: 1000,
-                gid: 1000,
-                uids: 65536,
-                gids: 65536,
-            },
-            false,
-            &["ANTHROPIC_API_KEY".to_owned()],
-            &mounts,
+        let ids = Ids {
+            uid: 1000,
+            gid: 1000,
+            uids: 65536,
+            gids: 65536,
+        };
+        let env = ["ANTHROPIC_API_KEY".to_owned()];
+        let of = |first, env| {
+            podman(
+                first,
+                "koppi-1",
+                "x-dev-one",
+                "/home/me/dev/one",
+                ids,
+                false,
+                env,
+                &mounts,
+            )
+        };
+        let args = of(First::Koppi, &env);
+        // With SYS_ADMIN the agent could mount again what is only to read.
+        let own = of(First::Systemd, &[]);
+        assert!(
+            !own.iter()
+                .any(|arg| arg.contains("cap-add") || arg.starts_with("--env"))
+        );
+        assert!(
+            own.contains(&"--systemd=always".to_owned())
+                && own.contains(&"--network=none".to_owned())
+        );
+        let agent = exec("koppi-1", "/home/me/dev/one", ids, true, &env);
+        assert_eq!(
+            agent[5..],
+            [
+                "--user=1000:1000",
+                "--tty",
+                "--env=ANTHROPIC_API_KEY",
+                "koppi-1"
+            ]
         );
         let volumes: Vec<_> = args
             .iter()
@@ -4121,6 +4350,22 @@ mod tests {
         for map in ["0:1:1000", "1000:0:1", "1001:1001:64536"] {
             assert!(args.contains(&format!("--uidmap={map}")), "{map}");
         }
+    }
+
+    #[test]
+    fn the_filter_opens_three_calls_and_no_more() {
+        let text = r#"{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
+            {"names":["read","setns"],"action":"SCMP_ACT_ALLOW"},
+            {"names":["bpf","sethostname"],"action":"SCMP_ACT_ALLOW","includes":{"caps":["CAP_SYS_ADMIN"]}},
+            {"names":["setns","sethostname","setdomainname"],"action":"SCMP_ACT_ERRNO"}]}"#;
+        let new: Value = serde_json::from_str(&filter(text).unwrap()).unwrap();
+        assert_eq!(new["defaultAction"], "SCMP_ACT_ERRNO");
+        let rules = new["syscalls"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[1]["names"], json!(["bpf"]));
+        assert_eq!(rules[1]["includes"]["caps"], json!(["CAP_SYS_ADMIN"]));
+        assert_eq!(rules[2]["action"], "SCMP_ACT_ALLOW");
+        assert_eq!(filter("{}"), None);
     }
 
     #[test]

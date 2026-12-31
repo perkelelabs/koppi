@@ -14,6 +14,7 @@
 //! commands = ["./build.sh install"]        # run outside, in the directory of the project
 //! clipboard = true                         # puts text into the clipboard of the computer
 //! vm = true                                # a virtual machine, not only a container
+//! systemd = true                           # services in the koppi, and no log of each program
 //! ```
 
 use crate::net::opens;
@@ -45,6 +46,7 @@ pub const TEMPLATE: &str = "\
 # internet = false
 # clipboard = true
 # vm = true
+# systemd = true
 ";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +71,8 @@ pub struct Rights {
     /// Puts text into the clipboard. Its images are there to paste without this.
     pub clipboard: Option<bool>,
     pub vm: Option<bool>,
+    /// The first process is systemd. Such a koppi has no log of its programs.
+    pub systemd: Option<bool>,
 }
 
 impl Rights {
@@ -79,6 +83,7 @@ impl Rights {
             match entry.value {
                 Value::Switch(on) => match entry.key {
                     "vm" => rights.vm = Some(on),
+                    "systemd" => rights.systemd = Some(on),
                     "clipboard" => rights.clipboard = Some(on),
                     _ => rights.internet = Some(on),
                 },
@@ -101,6 +106,7 @@ impl Rights {
         self.internet = more.internet.or(self.internet);
         self.clipboard = more.clipboard.or(self.clipboard);
         self.vm = more.vm.or(self.vm);
+        self.systemd = more.systemd.or(self.systemd);
         self
     }
 
@@ -110,6 +116,7 @@ impl Rights {
             internet: self.internet.filter(|on| !on),
             clipboard: self.clipboard.filter(|on| !on),
             vm: self.vm.filter(|on| *on),
+            systemd: self.systemd.filter(|on| !on),
             ..Self::default()
         }
     }
@@ -141,7 +148,7 @@ impl Rights {
     pub fn show(&self) -> String {
         let mut out = String::from(
             "# What this koppi may use without a question, of all files that count and of what the user\n\
-             # said yes to. A change of read, write and vm counts from the next start.\n",
+             # said yes to. A change of read, write, vm and systemd counts from the next start.\n",
         );
         let all = self.all();
         for (name, key) in LISTS {
@@ -165,10 +172,16 @@ impl Rights {
             ("internet", self.internet != Some(false)),
             ("clipboard", self.clipboard == Some(true)),
             ("vm", self.vm == Some(true)),
+            ("systemd", self.has_systemd()),
         ] {
             out += &format!("{name} = {is_on}\n");
         }
         out
+    }
+
+    /// A virtual machine is the tighter one, so it wins.
+    pub fn has_systemd(&self) -> bool {
+        self.systemd == Some(true) && self.vm != Some(true)
     }
 
     fn list(&mut self, key: &str) -> Option<&mut Vec<String>> {
@@ -375,7 +388,7 @@ fn entries(text: &str) -> Result<Vec<Entry>, String> {
         let list = LISTS.into_iter().find(|(own, _)| *own == name);
         let (key, value) = match (list, name) {
             (Some((_, key)), _) => (key, Value::List(values(key, &value).map_err(wrong)?)),
-            (None, "internet" | "clipboard" | "vm") => {
+            (None, "internet" | "clipboard" | "vm" | "systemd") => {
                 let on = match value.as_str() {
                     "true" => true,
                     "false" => false,
@@ -383,6 +396,7 @@ fn entries(text: &str) -> Result<Vec<Entry>, String> {
                 };
                 let key = match name {
                     "vm" => "vm",
+                    "systemd" => "systemd",
                     "clipboard" => "clipboard",
                     _ => "internet",
                 };
@@ -391,7 +405,7 @@ fn entries(text: &str) -> Result<Vec<Entry>, String> {
             _ => {
                 let names = LISTS.map(|(name, _)| name).join(", ");
                 return Err(wrong(format!(
-                    "{name:?} is not one of internet, clipboard, vm, {names}"
+                    "{name:?} is not one of internet, clipboard, vm, systemd, {names}"
                 )));
             }
         };
@@ -486,6 +500,20 @@ internet = false
     }
 
     #[test]
+    fn systemd_needs_a_yes_and_no_machine() {
+        let on = Rights::of("systemd = true").unwrap();
+        assert!(on.has_systemd() && !on.tight().has_systemd());
+        assert!(
+            !on.clone()
+                .and(&Rights::of("vm = true").unwrap())
+                .has_systemd()
+        );
+        // One that nobody approved can close it.
+        let off = Rights::of("systemd = false").unwrap().tight();
+        assert!(!on.and(&off).has_systemd());
+    }
+
+    #[test]
     fn the_nearest_file_says_the_last_word() {
         let far = Rights::of("internet = false\npasswords = [\"a\"]").unwrap();
         let near = Rights::of("internet = true\npasswords = [\"b\"]\nvm = true").unwrap();
@@ -547,11 +575,13 @@ internet = false
         let text = both.show();
         assert!(text.ends_with(
             "\npasswords = [\"a\", \"b\"]\nread = [\"~/dev/kit\"]\n\
-             internet = true\nclipboard = true\nvm = false\n"
+             internet = true\nclipboard = true\nvm = false\nsystemd = false\n"
         ));
         assert_eq!(Rights::of(&text).unwrap().see, both.see);
         let none = Rights::default().show();
-        assert!(none.ends_with("\ninternet = true\nclipboard = false\nvm = false\n"));
+        assert!(
+            none.ends_with("\ninternet = true\nclipboard = false\nvm = false\nsystemd = false\n")
+        );
     }
 
     #[test]

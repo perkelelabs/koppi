@@ -57,8 +57,10 @@ const HELP: &str = "\
 koppi - isolates an agent in a container that sees only its project
 
 Usage:
-  koppi [--vm] -- <command>      run a command in a koppi of this directory (--vm: in a virtual
-                                 machine). In ~/dev it sees all projects, and in the home all of it
+  koppi [--vm|--systemd] -- <command>
+                                 run a command in a koppi of this directory (--vm: in a virtual
+                                 machine, --systemd: with services). In ~/dev it sees all projects,
+                                 and in the home all of it
   koppi list                     the koppis that run, and the machines
   koppi kill <koppi>|all         end one
   koppi asks                     the questions that wait
@@ -149,10 +151,12 @@ fn run(words: &[&str]) -> Result<()> {
         }
         // The older name.
         ["box", rest @ ..] => isolate::run(rest),
-        ["--" | "--vm" | "--podman" | "--default", ..] => isolate::run(words),
-        ["answers", pid, project, model, own, log, container] => {
-            isolate::answers(pid, project, model, own, log, container)
+        ["--" | "--vm" | "--systemd" | "--podman" | "--default", ..] => isolate::run(words),
+        ["answers", pid, project, model, own, log, container, runtime] => {
+            isolate::answers(pid, project, model, own, log, container, runtime)
         }
+        ["boot", uid, home, project, model] => isolate::boot(uid, home, project, model),
+        ["ready", uid] => isolate::ready(uid),
         ["inside", uid, gid, home, project, model, command @ ..] if !command.is_empty() => {
             isolate::inside(uid, gid, home, project, model, command)
                 .map(|code| std::process::exit(code))
