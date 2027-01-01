@@ -6,6 +6,7 @@ FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a4
 # The day of the build: packages are those of that day, and a second build on it is quick.
 ARG KOPPI_DAY
 ENV DEBIAN_FRONTEND=noninteractive
+# In parts: while podman stores a layer, the disk holds it more than once.
 RUN echo "packages of $KOPPI_DAY" \
     && apt-get update && apt-get upgrade -y && apt-get install -y \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd \
@@ -13,10 +14,17 @@ RUN echo "packages of $KOPPI_DAY" \
       zsh bash-completion man-db less vim nano tmux file procps psmisc lsof strace \
       ca-certificates curl fontconfig wget openssh-client rsync git git-lfs jq ripgrep fd-find tree \
       unzip zip zstd xz-utils bzip2 bc \
-      build-essential pkg-config cmake ninja-build clang lld gdb libssl-dev \
-      python3 python3-venv python3-pip pipx nodejs npm golang-go rustup sqlite3 \
       iproute2 iputils-ping dnsutils netcat-openbsd \
-      ffmpeg imagemagick poppler-utils \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y \
+      build-essential pkg-config cmake ninja-build libssl-dev \
+      python3 python3-venv python3-pip pipx sqlite3 \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y clang lld gdb \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y nodejs npm golang-go rustup \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y ffmpeg imagemagick poppler-utils \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN sed -i 's/^# *\(en_US.UTF-8\|fi_FI.UTF-8\)/\1/' /etc/locale.gen && locale-gen
