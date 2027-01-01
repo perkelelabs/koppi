@@ -185,6 +185,17 @@ fi
 touch /var/lib/systemd/linger/agent || exit 1
 # From the image of Ubuntu for containers: with it, what apt installs does not start.
 rm -f /usr/sbin/policy-rc.d
+# For the limits of services. The kernel refuses it once a process is in the cgroup of the koppi itself, where each
+# `podman exec` begins. So it is done before systemd, which then finds itself where it would go.
+# One can also come just now, so all move, more than once.
+if cd /sys/fs/cgroup && mkdir -p init.scope; then
+    for _ in $(seq 100); do
+        for process in $(cat cgroup.procs); do echo "$process" > init.scope/cgroup.procs; done
+        sed 's/[^ ]*/+&/g' cgroup.controllers > cgroup.subtree_control && break
+        sleep 0.01
+    done 2>/dev/null
+fi
+true
 "#;
 
 /// The image has this label when its systemd is set up for a koppi. That of a machine starts other services.
